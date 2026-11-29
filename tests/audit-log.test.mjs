@@ -898,6 +898,78 @@ test("an upload stays healthy and counted as supply when the latest report names
   }
 });
 
+async function projectClaudeScarcity(mod, samples, computedAt) {
+  const email = "shared-claude@example.com";
+  await mod.upsertAuthPoolEntry({
+    source: "claude",
+    auth_json: JSON.stringify({
+      schema: "claude_credentials_v1",
+      account_id: email,
+      email,
+      plan_name: "Max",
+      credentials: { claudeAiOauth: { accessToken: "test-access-token", refreshToken: "test-refresh-token" } },
+    }),
+    uploader_email: "alice@stardust.ai",
+  });
+  for (const [hostname, reportedAt, remaining, resetAt] of samples) {
+    await mod.upsertAuthPoolQuota({
+      source: "claude",
+      hostname,
+      reporter_name: hostname,
+      reported_at: reportedAt,
+      account_id: email,
+      status: "ok",
+      windows: { "1week": { remaining_percent: remaining, reset_at: resetAt } },
+    });
+  }
+  await mod.recomputePoolScarcity({ now: new Date(computedAt) });
+  return mod.poolScarcityState("claude");
+}
+
+test("interleaved reports of one Claude weekly allowance do not inflate scarcity", async () => {
+  const { mod, cleanup } = await loadDbWithTempStore();
+  try {
+    // The two reporters used reset times one second apart in the 2026-11-29 incident.
+    const apiReset = "2026-12-01T12:00:00Z";
+    const cliReset = "2026-12-01T11:59:59Z";
+    const state = await projectClaudeScarcity(mod, [
+      ["api", "2026-11-27T00:00:00Z", 30, apiReset],
+      ["cli", "2026-11-27T08:00:00Z", 17, cliReset],
+      ["api", "2026-11-27T08:02:00Z", 27, apiReset],
+      ["cli", "2026-11-27T08:04:00Z", 16, cliReset],
+      ["api", "2026-11-27T08:06:00Z", 26, apiReset],
+      ["cli", "2026-11-28T02:00:00Z", 0, cliReset],
+    ], "2026-11-29T20:10:00Z");
+
+    assert.equal(state.available_points, 100);
+    assert.equal(state.demand_points, 70);
+    assert.equal(state.scarce, false);
+  } finally {
+    cleanup();
+  }
+});
+
+test("a Claude weekly reset preserves the real decline on each side", async () => {
+  const { mod, cleanup } = await loadDbWithTempStore();
+  try {
+    const oldReset = "2026-12-01T12:00:00Z";
+    const newReset = "2026-12-08T12:00:00Z";
+    const state = await projectClaudeScarcity(mod, [
+      ["api", "2026-11-30T00:00:00Z", 80, oldReset],
+      ["api", "2026-12-01T11:00:00Z", 0, oldReset],
+      ["api", "2026-12-01T13:00:00Z", 95, newReset],
+      ["cli", "2026-12-01T13:02:00Z", 0, oldReset],
+      ["api", "2026-12-02T09:00:00Z", 25, newReset],
+    ], "2026-12-02T10:00:00Z");
+
+    assert.equal(state.available_points, 125);
+    assert.equal(state.demand_points, 350);
+    assert.equal(state.scarce, true);
+  } finally {
+    cleanup();
+  }
+});
+
 test("a Free credential is not a contribution even when a report names another plan", async () => {
   const { mod, cleanup } = await loadDbWithTempStore();
   try {

@@ -1158,18 +1158,23 @@ Throttling during abundance is pure friction -- nobody gains from slowing a heav
 quota to spare. `lib/pool-scarcity.js` decides whether the pool is on track to run dry, and the
 fair-share cap and contribution cooldown are inert unless it is.
 
-Supply is only ever observable as "how much of each account's week is left", so demand is measured in
-the same unit: the summed **decline** in `one_week_remaining_percent` across the pool over the last
-**3 days** (`SCARCITY_BURN_WINDOW_DAYS`), averaged per day. It was 24h until 2026-11-04. The burn is the
-denominator of the cap's supply ratio, and one day of it is mostly noise. Replayed over 2026-10-20..11-05,
-a 24h burn moved the codex cap between $2.4k and $26k inside a week, while the 3-day mean kept it
-within $2.6k-$7.3k. Users' spend is measured over the same 3 days, so both sides of the ratio
-describe the same stretch of time. Only
-declines count -- a window reset sends the number back up, and that is supply arriving, not
-consumption. The horizon is 7 days because these are weekly windows; anything shorter would call
-every Monday a crisis. An account whose window renews inside the horizon contributes a full 100
-points, which slightly overcounts and therefore errs toward "healthy" -- the safe direction, since a
-wrong "scarce" throttles people who did not need throttling.
+Demand uses the same unit as supply, percentage points of weekly quota. Over the last **3 days**
+(`SCARCITY_BURN_WINDOW_DAYS`), `WEEKLY_BURN_SQL` takes the net decline from the first to the last
+observation for each account and provider week, floors it at zero, then sums across accounts and weeks.
+The daily average and each user's spend use the same window. A 24h replay over 2026-10-20..11-05
+put the Codex cap between $2.4k and $26k, while the 3-day mean kept it within $2.6k-$7.3k.
+
+The same allowance can have different readings from the API and the CLI. Adding every downward move
+recounts the same usage when reports alternate. Reset times are grouped by their distance from the
+latest reported reset in whole weeks. This keeps second-level differences together and assigns a late
+report with an old reset time to the correct week. For accounts with dated readings, the calculation
+uses those readings to keep the weekly boundaries. For an entirely undated series, it measures one
+net decline. The horizon is 7 days to match the quota cycle. Each renewal within the horizon adds
+the full 100 points to supply, giving the pool the benefit of a pending reset.
+
+On 2026-11-29, five machines reporting the only Claude account produced 290 points of downward
+moves for a net decline of 30 points. Replaying the production snapshots put 7-day demand at 70
+points against 100 available including the pending reset, clearing the false fair-share refusal.
 
 Measured on 2026-08-20 the codex pool was in deficit: 403 points/day burn against 941 in hand plus
 1400 renewing, a runway of 5.8 days against a 7-day horizon. Claude had 32 days.
