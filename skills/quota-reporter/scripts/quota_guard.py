@@ -2390,6 +2390,7 @@ def maybe_replace_codex_auth(
         return {
             "ok": True,
             "replaced": False,
+            "auth_fetched": True,
             "reason": "best_auth_already_installed",
             "triggered_by": ["codex"],
             "account_id": fetched_account_id,
@@ -3208,7 +3209,16 @@ def run_guard(args: argparse.Namespace) -> dict:
     codex_activity = codex_app_server_activity()
     codex_processes = guard_codex_app_server_processes()
     codex_identity = current_codex_app_server(codex_activity, codex_processes)
-    if codex_activity.get("status") != "idle":
+    if (
+        codex_replacement.get("replaced")
+        or codex_replacement.get("auth_refreshed")
+        or codex_replacement.get("auth_fetched")
+    ) and not getattr(args, "no_restart_codex_app_server", False):
+        # An explicit fetch must take effect in the daemon, even when the Desktop activity
+        # exporter is absent. The daemon command targets this user's managed server.
+        codex_app_server = timed_guard_step(timings, "codex_app_server", restart_codex_app_server)
+        codex_app_server["trigger"] = "codex_fetch"
+    elif codex_activity.get("status") != "idle":
         # A PID only proves an app-server exists; this exporter proves whether it hosts work. No
         # snapshot is deliberately not evidence of idleness, so an upgrade cannot interrupt a task
         # merely because the plugin has not yet started.

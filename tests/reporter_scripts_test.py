@@ -5500,7 +5500,7 @@ Reading additional input from stdin...
         notify.assert_not_called()
         restart.assert_called_once()
         self.assertTrue(result["codex_app_server"]["restarted"])
-        self.assertEqual(result["codex_app_server"]["trigger"], "codex_auth_changed")
+        self.assertEqual(result["codex_app_server"]["trigger"], "codex_fetch")
         self.assertEqual(result["notifications"]["codex"]["reason"], "not_replaced")
 
     def test_run_guard_restarts_codex_app_server_after_local_auth_refresh(self):
@@ -5540,7 +5540,7 @@ Reading additional input from stdin...
         self.assertTrue(result["codex_app_server"]["restarted"])
         self.assertEqual(result["codex_app_server"]["trigger"], "codex_auth_changed")
 
-    def test_run_guard_does_not_restart_when_current_app_server_identity_is_unknown(self):
+    def test_fetch_restarts_managed_daemon_when_activity_identity_is_unknown(self):
         args = mock.Mock(
             auth_pool_url="https://quota-report-hub.vercel.app",
             auth_pool_user_token="qrp_token",
@@ -5572,15 +5572,11 @@ Reading additional input from stdin...
                                             "codex_app_server_activity",
                                             return_value={"status": "idle", "reason": "fresh_snapshot"},
                                         ):
-                                            with mock.patch.object(quota_guard, "restart_codex_app_server") as restart:
+                                            with mock.patch.object(quota_guard, "restart_codex_app_server", return_value={"ok": True, "restarted": True}) as restart:
                                                 result = quota_guard.run_guard(args)
 
-        restart.assert_not_called()
-        self.assertEqual(result["codex_app_server"]["reason"], "codex_app_server_identity_unknown")
-        self.assertEqual(
-            result["codex_app_server"]["app_server_identity"]["reason"],
-            "app_server_identity_missing",
-        )
+        restart.assert_called_once()
+        self.assertEqual(result["codex_app_server"]["trigger"], "codex_fetch")
 
     def _run_guard_with_pending_codex_handoff(self, local_codex_pids, disk_refresh_token="none"):
         args = mock.Mock(
@@ -5744,7 +5740,7 @@ Reading additional input from stdin...
         notify.assert_not_called()
         restart.assert_called_once()
         self.assertTrue(result["codex_app_server"]["restarted"])
-        self.assertEqual(result["codex_app_server"]["trigger"], "codex_auth_changed")
+        self.assertEqual(result["codex_app_server"]["trigger"], "codex_fetch")
         self.assertEqual(result["notifications"], {})
 
     def test_run_guard_restarts_after_upload_installs_and_strips_codex_auth(self):
