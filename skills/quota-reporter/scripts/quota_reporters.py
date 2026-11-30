@@ -4279,6 +4279,7 @@ def fetch_best_auth(
     requester_id: str | None = None,
     refresh_current: bool = False,
     force: bool = False,
+    owner_only: bool = False,
 ) -> dict:
     body = json.dumps(
         {
@@ -4295,6 +4296,7 @@ def fetch_best_auth(
             # A person asking for this one fetch to skip the rationing wait. Sent only when asked:
             # the scheduled guard never forces, so the field's absence is the ordinary request.
             **({"command": "force"} if force else {}),
+            **({"owner_only": True} if owner_only else {}),
         }
     ).encode("utf-8")
     request = urllib.request.Request(

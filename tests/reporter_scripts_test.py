@@ -3664,6 +3664,50 @@ Reading additional input from stdin...
             self.assertEqual(payload["local_auth_refresh"]["written"], True)
             self.assertNotIn("refreshed_auth_json", payload["refresh_capture"])
 
+    def test_codex_returns_from_a_healthy_shared_account_only_to_an_advertised_owner_account(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            base = Path(temp_dir)
+            live_auth = base / "auth.json"
+            known_auth = base / "known_auth.json"
+            shared = "shared@example.com"
+            private = "private@example.com"
+            live_auth.write_text(json.dumps({"tokens": {"account_id": "old"}}))
+            known_auth.write_text(json.dumps({"sources": {"codex": {
+                "state_source": "fetched_from_auth_pool", "account_id": shared,
+            }}}))
+            config = {"auth_pool_url": "https://hub.example", "auth_pool_user_token": "test"}
+            payload = {
+                "account_id": shared,
+                "status": "ok",
+                "windows": {"1week": {"remaining_percent": 85}},
+            }
+            options = {"owner_only_accounts": frozenset({("codex", private)})}
+
+            with mock.patch.object(quota_guard, "fetch_best_auth", return_value={
+                "replacement": {"account_id": "another-shared@example.com"},
+            }) as fetch:
+                unchanged = quota_guard.maybe_replace_codex_auth(
+                    config, payload, live_auth, known_auth, 20.0, 5.0, **options,
+                )
+            self.assertFalse(unchanged["replaced"])
+            self.assertTrue(fetch.call_args.kwargs["owner_only"])
+            self.assertEqual(json.loads(live_auth.read_text())["tokens"]["account_id"], "old")
+
+            new_auth = json.dumps({"tokens": {
+                "account_id": "new",
+                "access_token": "fake-access-token",
+                "id_token": self._jwt({"email": private}),
+            }})
+            with mock.patch.object(quota_guard, "fetch_best_auth", return_value={
+                "replacement": {"account_id": private, "auth_json": new_auth},
+            }):
+                restored = quota_guard.maybe_replace_codex_auth(
+                    config, payload, live_auth, known_auth, 20.0, 5.0, **options,
+                )
+            self.assertTrue(restored["replaced"])
+            self.assertEqual(restored["to_account_id"], private)
+            self.assertEqual(live_auth.read_text(), new_auth)
+
     def test_maybe_replace_codex_auth_replaces_low_quota_live_auth(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             base = Path(temp_dir)
@@ -4937,7 +4981,7 @@ Reading additional input from stdin...
         self.assertFalse(replacement["replaced"])
         self.assertEqual(replacement["reason"], "unsupported_custom_provider")
 
-    @mock.patch.object(quota_guard, "load_upload_exclusions", return_value=frozenset())
+    @mock.patch.object(quota_guard, "load_account_policies", return_value=(frozenset(), frozenset()))
     def test_run_guard_syncs_pool_and_fetches_replacement(self, _exclusions):
         args = mock.Mock(
             auth_pool_url="https://quota-report-hub.vercel.app",
@@ -5035,7 +5079,7 @@ Reading additional input from stdin...
         self.assertNotIn("refreshed_auth_json", bundled["refresh_capture"], "the rotated credential never rides along")
 
     @mock.patch.object(quota_guard, "ensure_scheduler_registration", new=lambda *_: {"ok": True})
-    @mock.patch.object(quota_guard, "load_upload_exclusions", return_value=frozenset())
+    @mock.patch.object(quota_guard, "load_account_policies", return_value=(frozenset(), frozenset()))
     def test_run_guard_manages_codex_auth(self, _exclusions):
         args = mock.Mock(
             auth_pool_url="https://quota-report-hub.vercel.app",

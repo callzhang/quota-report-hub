@@ -632,12 +632,14 @@ def build_probe_heartbeat(source: str, payload: dict | None, scheduler_warning: 
     }
 
 
-def load_upload_exclusions(config: dict) -> frozenset:
-    """The (source, account_id) pairs this user asked never to send to the hub."""
+def load_account_policies(config: dict) -> tuple[frozenset, frozenset]:
+    """Return the caller's upload exclusions and accounts reserved for them."""
     result = fetch_upload_exclusions(config["auth_pool_url"], config["auth_pool_user_token"])
     if result.get("ok") is not True:
         raise RuntimeError(f"upload exclusions unavailable: {result.get('error') or result.get('reason')}")
-    return frozenset((item["source"], item["account_id"]) for item in result["exclusions"])
+    exclusions = frozenset((item["source"], item["account_id"]) for item in result["exclusions"])
+    owner_only = frozenset((item["source"], item["account_id"]) for item in result.get("owner_only_accounts", []))
+    return exclusions, owner_only
 
 
 def report_current_quota_to_auth_pool(
@@ -2225,6 +2227,7 @@ def maybe_replace_codex_auth(
     force_fetch: bool = False,
     current_account_synced: bool = False,
     upload_exclusions: frozenset | None = frozenset(),
+    owner_only_accounts: frozenset = frozenset(),
 ) -> dict:
     current_account_id = current_codex_payload.get("account_id") if current_codex_payload else None
     current_quota = {
@@ -2245,39 +2248,58 @@ def maybe_replace_codex_auth(
             "repair_email": owner_repair.get("email"),
             "repair_plan_name": owner_repair.get("plan_name"),
         }
+    auth_missing = current_codex_payload is None and not codex_auth_path.exists()
+    refresh_current = False
     if force_switch:
         # A manual switch only makes sense against an account the hub can already recognize as
         # the caller's own -- otherwise there is nothing to exclude and nothing to prove the
         # fetched replacement is actually a different account.
         if current_account_id is None or not current_account_synced:
             return {"ok": True, "replaced": False, "reason": "current_account_not_on_hub", "triggered_by": []}
-        refresh_current = False
+        needs_replacement = True
         exclude_account_ids: list[str] = [current_account_id]
     else:
         # Quota-low (or invalidated) triggers a normal replacement; a healthy-but-near-expiry
         # fetched AT-only auth instead asks the hub to refresh the SAME account's access token.
-        refresh_current = False
-        auth_missing = current_codex_payload is None and not codex_auth_path.exists()
-        if not auth_missing and not source_needs_replacement(current_codex_payload, threshold_percent, weekly_threshold_percent):
-            if fetched_auth_near_expiry("codex", known_auth_path, codex_auth_path=codex_auth_path):
-                refresh_current = True
-            else:
-                return {"ok": True, "replaced": False, "reason": "healthy", "triggered_by": []}
+        needs_replacement = auth_missing or source_needs_replacement(
+            current_codex_payload, threshold_percent, weekly_threshold_percent,
+        )
         exclude_account_ids = []
 
-    result = fetch_best_auth(
-        config["auth_pool_url"],
-        config["auth_pool_user_token"],
+    fetch_options = dict(
         source="codex",
-        force=force_fetch,
         # An excluded account is not named to the hub, not even to ask for a replacement: the
         # quota numbers are all it needs to pick a better account.
         current_account_id=None if account_upload_excluded(upload_exclusions, "codex", current_account_id) else current_account_id,
         current_quota=current_quota,
         exclude_account_ids=exclude_account_ids,
         requester_id=current_codex_payload.get("reporter_name") if current_codex_payload else None,
-        refresh_current=refresh_current,
     )
+    result = None
+    if not force_switch and ("codex", current_account_id) not in owner_only_accounts and any(
+        source == "codex" for source, _ in owner_only_accounts
+    ):
+        known = known_auth_state_for_source(read_known_auth_state(known_auth_path), "codex")
+        using_pool = known.get("state_source") == "fetched_from_auth_pool" and known.get("account_id") == current_account_id
+        if auth_missing or using_pool:
+            recovery = fetch_best_auth(
+                config["auth_pool_url"], config["auth_pool_user_token"], owner_only=True, **fetch_options,
+            )
+            # An older hub may ignore the request flag during a rollback. Only the advertised
+            # private accounts can replace a healthy shared account on this path.
+            candidate = (recovery.get("replacement") or {}).get("account_id")
+            if ("codex", candidate) in owner_only_accounts and candidate != current_account_id:
+                result = recovery
+
+    if result is None:
+        if not needs_replacement:
+            refresh_current = fetched_auth_near_expiry("codex", known_auth_path, codex_auth_path=codex_auth_path)
+            if not refresh_current:
+                return {"ok": True, "replaced": False, "reason": "healthy", "triggered_by": []}
+        result = fetch_best_auth(
+            config["auth_pool_url"], config["auth_pool_user_token"],
+            force=force_fetch, refresh_current=refresh_current, **fetch_options,
+        )
     notify_hub_notices(result)
     enforce_hub_upgrade_demand(result)
     replacement = result.get("replacement")
@@ -3029,9 +3051,12 @@ def run_guard(args: argparse.Namespace) -> dict:
     # hub-bound step then treats every account as excluded (account_upload_excluded) -- that cycle
     # sends no credential, quota identity or usage rather than risk sending a private account's.
     upload_exclusions = None
+    owner_only_accounts = frozenset()
     if config.get("auth_pool_url") and config.get("auth_pool_user_token"):
         try:
-            upload_exclusions = timed_guard_step(timings, "upload_exclusions", lambda: load_upload_exclusions(config))
+            upload_exclusions, owner_only_accounts = timed_guard_step(
+                timings, "upload_exclusions", lambda: load_account_policies(config),
+            )
         except Exception as error:
             guard_errors["upload_exclusions"] = guard_exception_result("upload_exclusions_failed", error)
 
@@ -3142,6 +3167,7 @@ def run_guard(args: argparse.Namespace) -> dict:
                 force_fetch=getattr(args, "force", False),
                 current_account_synced=current_account_confirmed_on_hub(sync_result.get("codex")),
                 upload_exclusions=upload_exclusions,
+                owner_only_accounts=owner_only_accounts,
             ),
         ),
     )

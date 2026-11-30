@@ -3,6 +3,7 @@ import { authenticateApiRequest, sendUnauthorized, withTokenUpgrade } from "../.
 import {
   authPoolEntry,
   bestAuthPoolEntry,
+  canUseAuthPoolAccount,
   claimAuthPoolRefreshLease,
   recordAuthPoolRefreshAttempt,
   dbConfigured,
@@ -75,6 +76,36 @@ async function refreshCanonicalPoolAuth(authJson, entryMeta, source) {
   });
 }
 
+async function sendReplacement(res, authContext, entry, policy = {}) {
+  const atOnlyMode = await getFeatureFlag("disabled_refresh_token", false);
+  const servedAuthJson = atOnlyMode ? stripRefreshToken(entry.auth_json, entry.source) : entry.auth_json;
+  res.statusCode = 200;
+  res.setHeader("Content-Type", "application/json; charset=utf-8");
+  res.end(JSON.stringify(withTokenUpgrade({
+    ok: true,
+    requested_by: authContext.email,
+    disabled_refresh_token: atOnlyMode,
+    notices: policy.notices || [],
+    premium_share: policy.premium_share,
+    fair_share_cap_usd: policy.fair_share_cap_usd,
+    replacement: {
+      source: entry.source,
+      account_id: entry.account_id,
+      session_id: entry.session_id || "",
+      email: entry.email,
+      name: entry.name,
+      plan_name: entry.plan_name,
+      auth_last_refresh: entry.auth_last_refresh,
+      digest: entry.digest,
+      uploaded_at: entry.uploaded_at,
+      reporter_name: entry.reporter_name,
+      hostname: entry.hostname,
+      latest_report: entry.report,
+      auth_json: servedAuthJson,
+    },
+  }, authContext)));
+}
+
 export default async function handler(req, res) {
   if (req.method !== "POST") {
     res.statusCode = 405;
@@ -105,6 +136,39 @@ export default async function handler(req, res) {
     one_week_remaining_percent: body?.current_quota?.one_week_remaining_percent,
   };
 
+  if (body?.owner_only === true) {
+    // Returning an owner's private account consumes no shared quota. Keep this path separate
+    // from borrowing so a missing or temporarily exhausted private account cannot trigger a
+    // switch between shared accounts on an otherwise healthy machine.
+    const entry = await bestAuthPoolEntry({
+      source,
+      requester_email: authContext.email,
+      current_account_id: currentAccountId,
+      owner_only: true,
+    });
+    const msLeft = entry ? accessTokenMsUntilExpiry(entry.auth_json, source) : 0;
+    if (!entry || (msLeft !== null && msLeft <= 5 * 60 * 1000)) {
+      res.statusCode = 200;
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.end(JSON.stringify(withTokenUpgrade({
+        ok: true, replacement: null, reason: "owner_account_unavailable",
+      }, authContext)));
+      return;
+    }
+    await sendReplacement(res, authContext, entry);
+    await recordAuthPoolFetch({
+      requesterEmail: authContext.email,
+      requesterId,
+      source,
+      servedEntry: entry,
+      reason: "owner_only_served",
+      currentAccountId,
+      currentQuota,
+      clientVersion: body?.client_version || null,
+    });
+    return;
+  }
+
   const invalidatedEntry = await getInvalidatedUploaderEntry({
     source,
     uploaderEmail: authContext.email,
@@ -119,7 +183,10 @@ export default async function handler(req, res) {
   // demand-share cooldown refusals, then a logged-out CLI that the pool's only claude account was
   // sitting behind). Same footing as owner repair below, but narrower: it covers the renewal alone,
   // and a request that falls through to switching accounts is rationed again.
-  const ownEntry = body?.refresh_current && currentAccountId ? await authPoolEntry(source, currentAccountId) : null;
+  const ownEntry = body?.refresh_current && currentAccountId
+    && await canUseAuthPoolAccount(source, currentAccountId, authContext.email)
+    ? await authPoolEntry(source, currentAccountId)
+    : null;
   const ownRefresh = Boolean(ownEntry) && normalizeEmail(ownEntry.uploader_email) === normalizeEmail(authContext.email);
 
   // Fetch gate. It runs before both fetch paths on purpose: 82% of pool traffic is refresh_current,
@@ -403,40 +470,7 @@ export default async function handler(req, res) {
     return;
   }
 
-  const entryAuthJson = entry.auth_json;
-
-  // When disabled_refresh_token is on, strip the refresh token so the borrower can use the access
-  // token but cannot rotate the shared refresh token (the hub refreshes centrally).
-  const atOnlyMode = await getFeatureFlag("disabled_refresh_token", false);
-  const servedAuthJson = atOnlyMode ? stripRefreshToken(entryAuthJson, entry.source) : entryAuthJson;
-
-  const responseBody = JSON.stringify(withTokenUpgrade({
-    ok: true,
-    requested_by: authContext.email,
-    disabled_refresh_token: atOnlyMode,
-    notices: policy.notices,
-    premium_share: policy.premium_share,
-    fair_share_cap_usd: policy.fair_share_cap_usd,
-    replacement: {
-      source: entry.source,
-      account_id: entry.account_id,
-      session_id: entry.session_id || "",
-      email: entry.email,
-      name: entry.name,
-      plan_name: entry.plan_name,
-      auth_last_refresh: entry.auth_last_refresh,
-      digest: entry.digest,
-      uploaded_at: entry.uploaded_at,
-      reporter_name: entry.reporter_name,
-      hostname: entry.hostname,
-      latest_report: entry.report,
-      auth_json: servedAuthJson,
-    },
-  }, authContext));
-
-  res.statusCode = 200;
-  res.setHeader("Content-Type", "application/json; charset=utf-8");
-  res.end(responseBody);
+  await sendReplacement(res, authContext, entry, policy);
   await recordAuthPoolFetch({
     requesterEmail: authContext.email,
     requesterId,

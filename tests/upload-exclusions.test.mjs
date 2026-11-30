@@ -15,6 +15,8 @@ test.after(() => rmSync(tempDir, { recursive: true, force: true }));
 
 const db = await import("../lib/db.js");
 const { default: uploadHandler } = await import("../api/auth/upload.js");
+const { default: fetchHandler } = await import("../api/auth/fetch-best.js");
+const { default: deleteHandler } = await import("../api/auth/delete.js");
 const { quotaHandlerImpl } = await import("../api/auth/quota.js");
 const { tokenUsageHandlerImpl, uploadExclusionsHandlerImpl } = await import("../lib/data-api.js");
 
@@ -49,6 +51,61 @@ function codexAuthJson(email) {
   });
 }
 
+async function post(handler, token, payload) {
+  const res = recorder();
+  await handler({
+    method: "POST",
+    headers: { authorization: `Bearer ${token}` },
+    [Symbol.asyncIterator]: async function* iterator() { yield Buffer.from(JSON.stringify(payload)); },
+  }, res);
+  return { status: res.statusCode, body: JSON.parse(res.body) };
+}
+
+test("only the configured owner can upload, retrieve, renew or delete an owner-only credential", async () => {
+  const accountId = "reserve@gmail.com";
+  const other = "other@stardust.ai";
+  await db.ensureSchema();
+  const fixture = createClient({ url: process.env.TURSO_DATABASE_URL });
+  await fixture.execute({
+    sql: "INSERT INTO auth_pool_owner_only_accounts (source, account_id, owner_email) VALUES (?, ?, ?)",
+    args: ["codex", accountId, OWNER],
+  });
+  fixture.close();
+
+  const { token: ownerToken } = await db.issueApiToken(OWNER);
+  const { token: otherToken } = await db.issueApiToken(other);
+  const upload = { source: "codex", auth_json: codexAuthJson(accountId) };
+  assert.equal((await post(uploadHandler, otherToken, upload)).body.error, "account_owner_required");
+  assert.equal((await post(uploadHandler, ownerToken, upload)).status, 200);
+  await db.upsertAuthPoolQuota({
+    source: "codex",
+    account_id: accountId,
+    hostname: "test",
+    reporter_name: "test",
+    reported_at: new Date().toISOString(),
+    status: "ok",
+    windows: { "1week": { remaining_percent: 95, used_percent: 5, reset_at: "2099-01-01T00:00:00Z" } },
+  });
+
+  assert.deepEqual(await db.ownerOnlyAccountsOwnedBy(OWNER), [{ source: "codex", account_id: accountId }]);
+  assert.deepEqual(await db.ownerOnlyAccountsOwnedBy(other), []);
+  assert.equal(await db.bestAuthPoolEntry({ source: "codex", requester_email: OWNER }), null);
+  assert.equal(await db.bestAuthPoolEntry({ source: "codex", requester_email: other }), null);
+
+  const privateFetch = { source: "codex", owner_only: true };
+  assert.equal((await post(fetchHandler, otherToken, { ...privateFetch, requester_email: OWNER })).body.replacement, null);
+  assert.equal((await post(fetchHandler, ownerToken, privateFetch)).body.replacement.account_id, accountId);
+  assert.equal((await post(fetchHandler, ownerToken, {
+    ...privateFetch, current_account_id: accountId,
+  })).body.replacement, null);
+
+  const renewal = { source: "codex", refresh_current: true, current_account_id: accountId };
+  assert.equal((await post(fetchHandler, otherToken, renewal)).body.replacement, null);
+  assert.equal((await post(fetchHandler, ownerToken, renewal)).body.replacement.account_id, accountId);
+  assert.equal((await post(deleteHandler, otherToken, { source: "codex", account_id: accountId })).status, 403);
+  assert.equal((await post(deleteHandler, ownerToken, { source: "codex", account_id: accountId })).body.deleted, true);
+});
+
 test("the list a client may read holds its own user's accounts and no one else's", async () => {
   await exclude("codex", EXCLUDED);
   await exclude("codex", "someone.else@gmail.com", "other@stardust.ai");
@@ -59,6 +116,7 @@ test("the list a client may read holds its own user's accounts and no one else's
     sendServiceUnavailable() { assert.fail("unexpected failure"); },
     withTokenUpgrade: (payload) => payload,
     uploadExclusionsOwnedBy: db.uploadExclusionsOwnedBy,
+    ownerOnlyAccountsOwnedBy: db.ownerOnlyAccountsOwnedBy,
   });
   assert.deepEqual(JSON.parse(res.body).exclusions, [{ source: "codex", account_id: EXCLUDED }]);
 });

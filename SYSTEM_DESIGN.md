@@ -37,6 +37,7 @@
 | [17](#17-repo-layout-tests-and-deploy) | Repo layout, tests, deploy |
 | [18](#18-upload-exclusions-accounts-that-never-leave-the-machine) | Upload exclusions — accounts that never leave the machine |
 | [19](#19-disabled-users) | Disabled users — off-boarding a member |
+| [20](#20-owner-only-accounts) | Owner-only accounts — encrypted custody and owner recovery |
 
 ---
 
@@ -461,7 +462,8 @@ external stale-snapshot dispatch when called with `CRON_SECRET`.
 ### 6.1 fetch-best (the borrow path)
 
 Code: `api/auth/fetch-best.js`.
-Three branches, in order:
+An explicit owner-only request is handled separately ([§20](#20-owner-only-accounts)).
+The shared-pool path has four branches:
 1. **Policy gate** ([§9b](#9b-the-premium-share-gate-libpremium-ratiojs)): refusals for an outdated reporter, unreported consumption, a user over the fair-share cap during scarcity, or a non-contributor during scarcity. All are cooldowns or states that lift by themselves or with a fix, never lockouts, and the `repair_auth` handback stays open through all of them.
 2. **`refresh_current` mode** (`:93-142`): when `refresh_current && current_account_id`, fetch the same account's pooled blob and only return it if its AT is genuinely fresh (`accessTokenMsUntilExpiry === null || > 5 min`); otherwise fall through to a normal replacement (so an owner can't dead-lock on its own stale copy).
 3. **Normal replacement**: `bestAuthPoolEntry(...)` → `pickBestAuthPoolCandidate` ([§10](#10-selection-algorithm)). `selection_key` mixes email/requester/IP for stable selection. On a hit, `recordAuthPoolFetch(reason:"served")`.
@@ -1313,6 +1315,7 @@ Code: `pickBestAuthPoolCandidate`, `lib/auth-pool.js:312-376`.
 For a borrow request, candidates are filtered then ranked:
 
 **Eligibility** (`:325-333`): same source; not excluded (incl. `current_account_id`); not `Free` plan and not hard-invalidated; report fresh (`reported_at` within `max_report_age_seconds`, default 3600 s).
+The database keeps owner-only entries out of shared candidate selection ([§20](#20-owner-only-accounts)).
 
 An account whose report carries `exhausted_until` later than now is excluded outright — a limit-hit
 probe measured it as unusable until then, whatever its (possibly carried-forward) windows claim.
@@ -1924,4 +1927,28 @@ admin viewers and only on non-admin rows.
 - A `qrr.` revision ticket already issued keeps reading the revision number until its 12-hour expiry
   ([§6.3](#63-identity--email)); it exposes nothing else.
 - No notice reaches the disabled client — the person has left and the guard just sees a dead token.
+
+## 20. Owner-only accounts
+
+`auth_pool_owner_only_accounts (source, account_id, owner_email)` reserves an account for one
+authenticated Hub user. The operator inserts this row before removing an upload exclusion. Do the
+two changes in one write transaction after deploying the server checks. This preserves the upload
+block until the credential can only be served to its owner.
+
+The owner uploads through the normal encrypted credential path and keeps the existing refresh
+handoff (§3.5). Upload, deletion, direct renewal, and invalidated-credential handback enforce the
+configured owner using the authenticated email. Shared candidate selection omits the account for
+every requester. Private quota and usage remain reportable and are left out of shared-pool runway
+and fair-share spend. The existing contribution exemption for a user who keeps a credential out
+of shared circulation applies to this mode too.
+
+The existing upload-exclusions response advertises a separate `owner_only_accounts` list, scoped
+to the authenticated owner. A Codex client using a pool-fetched login, or missing a login, asks
+`fetch-best` for `owner_only: true`. The Hub returns a fresh, usable owner-only account using the
+same quota thresholds as a normal switch, independent of the shared quota already available to the
+client. This request bypasses shared-pool rationing and leaves an existing borrowing cooldown
+intact. If the account has no usable credential or enough quota yet, the normal guard rules apply
+to the installed account. The client only installs an account in its own advertised list. Older
+clients ignore the list and continue their existing cycles, while the Hub enforces the restriction
+on every credential response.
 

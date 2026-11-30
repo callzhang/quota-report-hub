@@ -2,6 +2,7 @@ import { authPoolConfigured } from "../../lib/company-auth.js";
 import { authenticateApiRequest, sendUnauthorized, withTokenUpgrade } from "../../lib/api-auth.js";
 import {
   authPoolEntry,
+  canUseAuthPoolAccount,
   dbConfigured,
   getFeatureFlag,
   uploadExcludedAccountIds,
@@ -104,10 +105,17 @@ export default async function handler(req, res) {
   // An owner who excluded this account does not want its credential here at all. Current clients
   // never send it; this refuses an older client that has not yet learned the list, before anything
   // is decrypted, probed, refreshed or stored.
-  if ((await uploadExcludedAccountIds(source)).has(deriveAuthPoolEntry(source, body.auth_json, body).account_id)) {
+  const { account_id: accountId } = deriveAuthPoolEntry(source, body.auth_json, body);
+  if ((await uploadExcludedAccountIds(source)).has(accountId)) {
     res.statusCode = 403;
     res.setHeader("Content-Type", "application/json; charset=utf-8");
     res.end(JSON.stringify({ ok: false, error: "upload_excluded" }));
+    return;
+  }
+  if (!await canUseAuthPoolAccount(source, accountId, authContext.email)) {
+    res.statusCode = 403;
+    res.setHeader("Content-Type", "application/json; charset=utf-8");
+    res.end(JSON.stringify({ ok: false, error: "account_owner_required" }));
     return;
   }
 
@@ -155,7 +163,7 @@ export default async function handler(req, res) {
   // credential generation from a re-upload of the one already there (uploadSupersedesRefreshVerdict).
   let previousRefreshFingerprint = null;
   if (accessTokenLive) {
-    const previousEntry = await authPoolEntry(source, deriveAuthPoolEntry(source, body.auth_json, body).account_id);
+    const previousEntry = await authPoolEntry(source, accountId);
     if (previousEntry) {
       previousRefreshFingerprint = refreshTokenFingerprint(
         source,

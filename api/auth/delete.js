@@ -1,6 +1,6 @@
 import { authPoolConfigured } from "../../lib/company-auth.js";
 import { authenticateApiRequest, sendUnauthorized, withTokenUpgrade } from "../../lib/api-auth.js";
-import { dbConfigured, deleteAuthPoolEntry } from "../../lib/db.js";
+import { canUseAuthPoolAccount, dbConfigured, deleteAuthPoolEntry } from "../../lib/db.js";
 import { readJsonBody } from "../../lib/http.js";
 
 export default async function handler(req, res) {
@@ -29,6 +29,12 @@ export default async function handler(req, res) {
     res.statusCode = 400;
     res.setHeader("Content-Type", "application/json; charset=utf-8");
     res.end(JSON.stringify({ error: "source and account_id are required" }));
+    return;
+  }
+  if (!await canUseAuthPoolAccount(body.source, body.account_id, authContext.email)) {
+    res.statusCode = 403;
+    res.setHeader("Content-Type", "application/json; charset=utf-8");
+    res.end(JSON.stringify({ ok: false, error: "account_owner_required" }));
     return;
   }
 
