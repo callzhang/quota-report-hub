@@ -172,9 +172,8 @@ test("fetch-best serves a replacement but prioritizes the requester's own failed
     assert.notEqual(served.tokens.refresh_token, "rt.1.REAL-healthy-provider");
     assert.match(served.tokens.refresh_token, /^rt\.1\./);
 
-    // Nobody else's failed auth is handed back; the fetch is recorded as a normal serve.
+    // The fetch is recorded as a normal serve.
     const log = await db.authPoolFetchLog({ limit: 5 });
-    assert.ok(!log.some((row) => row.reason === "repair_returned"), "must not hand back another user's dead auth");
     assert.ok(log.some((row) => row.reason === "served"));
 
     // Phase 2: refresh_current returns the SAME account's fresh blob (stripped, flag still on),
@@ -283,14 +282,15 @@ test("fetch-best serves a replacement but prioritizes the requester's own failed
     const xinPayload = JSON.parse(xinRes.body);
 
     assert.equal(xinRes.statusCode, 200);
-    assert.equal(xinPayload.replacement, null);
-    assert.equal(xinPayload.repair_auth.account_id, "xin.jiang@stardust.ai");
-    assert.equal(xinPayload.reason, "uploaded_auth_requires_reauth");
+    // An owner whose own contribution died is lent a healthy account at once. Handing the dead
+    // credential back instead pinned the guard at "wait for the owner to re-login" and left two
+    // machines without Codex until a person came back to a terminal (stardust-GPU4 and a laptop,
+    // 2026-12-10).
+    assert.equal(xinPayload.replacement.account_id, "healthy@stardust.ai");
+    assert.equal(xinPayload.repair_auth, undefined);
 
     const xinLog = await db.authPoolFetchLog({ limit: 5 });
-    assert.ok(xinLog.some((row) => row.reason === "repair_returned"));
-    assert.ok(!xinLog.some((row) => row.requester_email === "xin.jiang@stardust.ai" && row.reason === "served"),
-      "an owner's invalidated contribution must be handed back before they borrow another account");
+    assert.ok(xinLog.some((row) => row.requester_email === "xin.jiang@stardust.ai" && row.reason === "served"));
 
     // Phase 3: refresh_current must force a real upstream refresh when codex's id_token has gone
     // stale even though its access_token is still fresh for days. The codex CLI/app key their own

@@ -73,7 +73,6 @@ from quota_reporters import (
     load_config,
     move_config_off_retired_hub,
     known_codex_refresh_handoff,
-    pending_codex_owner_repair,
     post_auth_pool_quota,
     probe_claude,
     probe_codex,
@@ -551,7 +550,7 @@ def effective_usage_account_id(
     using the observed account through availability errors; Claude errors need an email-resolved
     identity, while successful probes keep the existing account-id contract.
     """
-    if replacement and (replacement.get("replaced") or replacement.get("repair_installed")):
+    if replacement and replacement.get("replaced"):
         return replacement.get("to_account_id") or None
     if not payload:
         return None
@@ -2234,20 +2233,6 @@ def maybe_replace_codex_auth(
         "five_h_remaining_percent": remaining_percent(current_codex_payload or {}, "5h"),
         "one_week_remaining_percent": remaining_percent(current_codex_payload or {}, "1week"),
     }
-    owner_repair = None if force_switch else pending_codex_owner_repair(codex_auth_path, known_auth_path)
-    if owner_repair is not None:
-        return {
-            "ok": True,
-            "replaced": False,
-            "repair_required": True,
-            "repair_pending": True,
-            "reason": "owner_relogin_required",
-            "triggered_by": ["codex"],
-            "account_id": current_account_id,
-            "repair_account_id": owner_repair.get("account_id"),
-            "repair_email": owner_repair.get("email"),
-            "repair_plan_name": owner_repair.get("plan_name"),
-        }
     auth_missing = current_codex_payload is None and not codex_auth_path.exists()
     refresh_current = False
     if force_switch:
@@ -2303,59 +2288,6 @@ def maybe_replace_codex_auth(
     notify_hub_notices(result)
     enforce_hub_upgrade_demand(result)
     replacement = result.get("replacement")
-    repair_auth = result.get("repair_auth")
-    if replacement is None and repair_auth is not None:
-        # The hub authenticates this request and only hands back an invalidated auth whose original
-        # uploader is that same user. Install it once so the owner lands on the account they must
-        # repair, then pin the exact digest in known-auth state. Later guard cycles keep it selected
-        # despite the expected 401; an explicit login changes the digest and releases the pin.
-        fetched_account_id = repair_auth.get("account_id")
-        repair_installed = fetched_account_id != current_account_id
-        if repair_installed:
-            def write_repair_auth():
-                codex_auth_path.parent.mkdir(parents=True, exist_ok=True)
-                codex_auth_path.write_text(repair_auth["auth_json"], encoding="utf-8")
-                codex_auth_path.chmod(0o600)
-
-            install_auth_with_usage_boundary(
-                provider="codex",
-                from_account_id=current_account_id,
-                to_account_id=fetched_account_id,
-                usage_state=usage_state,
-                write_auth=write_repair_auth,
-                read_installed_account=lambda: fetched_account_id
-                if codex_auth_path.read_text(encoding="utf-8") == repair_auth["auth_json"]
-                else auth_metadata(codex_auth_path).get("account_id"),
-            )
-
-        metadata = auth_metadata(codex_auth_path)
-        known_auth = write_known_auth_state(
-            source="codex",
-            metadata=metadata,
-            known_auth_path=known_auth_path,
-            last_uploaded_digest=metadata["digest"],
-            last_uploaded_account_id=metadata["account_id"],
-            last_uploaded_auth_last_refresh=metadata["auth_last_refresh"],
-            state_source="repair_auth_from_auth_pool",
-        )
-        return {
-            "ok": True,
-            "replaced": False,
-            "repair": True,
-            "repair_required": True,
-            "repair_installed": repair_installed,
-            "repair_pending": True,
-            "reason": "owner_relogin_required",
-            "triggered_by": ["codex"],
-            "account_id": metadata.get("account_id"),
-            "repair_account_id": fetched_account_id,
-            "repair_email": repair_auth.get("email"),
-            "repair_plan_name": repair_auth.get("plan_name"),
-            "from_account_id": current_account_id,
-            "to_account_id": metadata.get("account_id"),
-            "latest_report": repair_auth.get("latest_report"),
-            "known_auth": known_auth,
-        }
     if replacement is None:
         return {
             "ok": True,
@@ -2475,7 +2407,7 @@ def maybe_replace_claude_auth(
     payload = current_claude_payload or {}
     # Only an email-derived id names a real pool account. The probe's failure placeholders
     # ("claude-auth-unavailable" and friends) name none, and claiming to hold one would have the hub
-    # reason about -- and hand back a repair_auth for -- an account that does not exist.
+    # reason about -- and pick a replacement relative to -- an account that does not exist.
     current_account_id = payload.get("account_id") if payload.get("email") else None
     current_quota = {
         "five_h_remaining_percent": remaining_percent(payload, "5h"),
@@ -2528,57 +2460,6 @@ def maybe_replace_claude_auth(
     notify_hub_notices(result)
     enforce_hub_upgrade_demand(result)
     replacement = result.get("replacement")
-    repair_auth = result.get("repair_auth")
-    if replacement is None and repair_auth is not None:
-        # The hub handed back this user's own invalidated Claude auth — install it so the
-        # owner lands on their own dead account and re-logs in, instead of borrowing.
-        try:
-            repair_blob = json.loads(repair_auth["auth_json"])
-        except Exception:
-            return {"ok": True, "replaced": False, "reason": "repair_auth_unparseable", "triggered_by": ["claude"]}
-        repair_credentials = repair_blob.get("credentials")
-        # Write EVERY store, cache included. read_claude_oauth_credentials prefers the encrypted
-        # token cache on darwin, so a keychain-or-file-only install is shadowed by whatever the
-        # cache still holds: the write succeeds, nothing changes, and the guard reinstalls the same
-        # credential every cycle. (The guard wrote the token cache nowhere before this.)
-        def write_repair_credentials():
-            installed = install_claude_credentials(repair_credentials, claude_home)
-            if not installed.get("installed"):
-                raise RuntimeError(f"Claude Code credential installation failed: {installed.get('reason')}")
-
-        repair_account_id = repair_auth.get("account_id")
-        install_auth_with_usage_boundary(
-            provider="claude",
-            from_account_id=current_account_id,
-            to_account_id=repair_account_id,
-            usage_state=usage_state,
-            write_auth=write_repair_credentials,
-            read_installed_account=lambda: repair_account_id
-            if read_claude_oauth_credentials(claude_home)[0] == repair_credentials
-            else current_account_id,
-        )
-        metadata = claude_auth_blob_metadata(repair_auth["auth_json"])
-        known_auth = write_known_auth_state(
-            source="claude",
-            metadata=metadata,
-            known_auth_path=known_auth_path,
-            last_uploaded_digest=metadata["digest"],
-            last_uploaded_account_id=metadata["account_id"],
-            last_uploaded_auth_last_refresh=metadata["auth_last_refresh"],
-            access_token_fingerprint=access_token_fingerprint(repair_credentials, "claude"),
-            state_source="repair_auth_from_auth_pool",
-        )
-        return {
-            "ok": True,
-            "replaced": True,
-            "repair": True,
-            "triggered_by": ["claude"],
-            "from_account_id": current_account_id,
-            "to_account_id": repair_auth.get("account_id"),
-            "to_email": repair_auth.get("email"),
-            "to_plan_name": repair_auth.get("plan_name"),
-            "known_auth": known_auth,
-        }
     if replacement is None:
         return {"ok": True, "replaced": False, "reason": result.get("reason") or "no_better_auth_available", "triggered_by": ["claude"]}
 
@@ -2697,9 +2578,6 @@ def format_quota_report(result: dict | None) -> str:
 def format_replacement(result: dict | None) -> str:
     if not result:
         return "replacement skipped"
-    if result.get("repair_required"):
-        target = result.get("repair_email") or result.get("repair_account_id")
-        return f"repair required -> {target}" if target else "repair required"
     if result.get("replaced"):
         target = result.get("to_email") or result.get("to_account_id") or "new auth"
         return f"replaced -> {target}"
@@ -3203,7 +3081,6 @@ def run_guard(args: argparse.Namespace) -> dict:
         or sync_result.get("codex", {}).get("local_refresh_token_stripped", {}).get("stripped")
         or codex_replacement.get("replaced")
         or codex_replacement.get("auth_refreshed")
-        or codex_replacement.get("repair_installed")
     )
     codex_app_server = {"restarted": False, "reason": "codex_auth_unchanged"}
     codex_activity = codex_app_server_activity()

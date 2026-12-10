@@ -1048,7 +1048,7 @@ path writes `uploaded_to_auth_pool` / `unchanged_local_auth` for an accepted own
 `claude_client_owns_the_pooled_credential()` was False on every machine and this rule was inert from the
 day it shipped -- an owner whose own credential died could only ever say "I am a participant, hand me a
 fresh token". Fixed 2026-09-05: ownership is those two states; `fetched_from_auth_pool`,
-`repair_auth_from_auth_pool`, `server_kept_newer_auth` (the pool holds a *newer* credential than ours)
+`server_kept_newer_auth` (the pool holds a *newer* credential than ours)
 and `free_plan_excluded` are not.
 
 The first version of this rule asked "do I have a real refresh token?" and got the converse wrong:

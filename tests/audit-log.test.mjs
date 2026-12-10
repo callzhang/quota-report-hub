@@ -807,62 +807,6 @@ test("authPoolActiveReporterCounts counts each reporter's latest quota account",
   }
 });
 
-test("getInvalidatedUploaderEntry returns the owner's invalidated auth, preferring the current account", async () => {
-  const { mod, cleanup } = await loadDbWithTempStore();
-  try {
-    await mod.upsertAuthPoolEntry({
-      source: "codex",
-      auth_json: fakeAuthJson({ accountId: "provider-1", email: "invalid-a@example.com" }),
-      uploader_email: "derek@stardust.ai",
-    });
-    await mod.upsertAuthPoolEntry({
-      source: "codex",
-      auth_json: fakeAuthJson({ accountId: "provider-2", email: "invalid-b@example.com" }),
-      uploader_email: "derek@stardust.ai",
-    });
-    await mod.upsertAuthPoolQuota({
-      source: "codex",
-      hostname: "gpu4",
-      reporter_name: "worker",
-      reported_at: "2026-05-06T01:00:00Z",
-      account_id: "invalid-a@example.com",
-      status: "error",
-      error: "auth invalidated (token_invalidated)",
-      windows: { "5h": null, "1week": null },
-    });
-    await mod.upsertAuthPoolQuota({
-      source: "codex",
-      hostname: "gpu4",
-      reporter_name: "worker",
-      reported_at: "2026-05-06T01:01:00Z",
-      account_id: "invalid-b@example.com",
-      status: "error",
-      error: "auth invalidated (token_invalidated)",
-      windows: { "5h": null, "1week": null },
-    });
-
-    const different = await mod.getInvalidatedUploaderEntry({
-      source: "codex",
-      uploaderEmail: "derek@stardust.ai",
-      accountId: "current@example.com",
-    });
-    const matching = await mod.getInvalidatedUploaderEntry({
-      source: "codex",
-      uploaderEmail: "derek@stardust.ai",
-      accountId: "invalid-b@example.com",
-    });
-
-    // Even when the requested account isn't one the owner has, we still hand back one
-    // of their own invalidated auths so they can re-login it.
-    assert.ok(different);
-    assert.ok(["invalid-a@example.com", "invalid-b@example.com"].includes(different.account_id));
-    // When the current account matches one of the owner's dead auths, that one is preferred.
-    assert.equal(matching.account_id, "invalid-b@example.com");
-  } finally {
-    cleanup();
-  }
-});
-
 // The latest quota row is whoever reported last, and a borrower's report names no plan: the hub
 // files it under the owner's account by token fingerprint, and the plan lives on the credential.
 // Judging the plan from that row made an owner's perfectly healthy upload read as "not a contributor"

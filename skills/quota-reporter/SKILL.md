@@ -175,7 +175,7 @@ The guard then:
 - ordinary probe errors and unavailable quota snapshots do not trigger auth replacement; replacement requires a real low-quota window or a hard auth invalidation
 - only accepts a server response when it contains a strictly better replacement from that same source
 - the server only shares candidate auths that still have at least `20%` remaining in `5H` and at least `5%` remaining in `1week`; a Codex candidate without a `5H` window is held to the `1week` threshold only
-- if the authenticated caller has an invalidated Codex contribution, the server returns it as `repair_auth` before considering any healthy shared replacement; the guard installs that owner handback once, records `repair_auth_from_auth_pool`, and holds it at `owner_relogin_required` without re-uploading or fetching another account until an explicit login changes the credential digest
+- a caller whose own contribution is invalidated is lent a healthy shared replacement like any other caller; the guard keeps asking the hub every cycle until it gets one, and never pins a dead account while it waits for a person to log in
 - only replaces local source credentials when the fetched auth is different from what is already installed
 - Codex full-RT uploads use a pending handoff and never spend the RT during upload verification. If the local account or auth generation changes, the guard completes the previous account's handoff without stopping the app-server, then records the new account as pending. Otherwise it requires a fresh explicit idle snapshot carrying the current app-server PID, prefers `codex app-server daemon restart`, and only after an unmanaged-daemon refusal sends `SIGTERM` to that exact listener PID and confirms it exited; missing or ambiguous identity blocks maintenance
 - shows a desktop notification after a successful local replacement
@@ -194,7 +194,7 @@ Operational notes:
 
 - Claude rotation installs Claude Code OAuth credentials. It does not log Claude App into that
   account or replace its independent web session; restarting the App does not create that login.
-- A Claude replacement or owner repair is successful only after the credential installer verifies
+- A Claude replacement is successful only after the credential installer verifies
   the active access token. Failed verification leaves the known-account binding unchanged and
   reports a guard-step error instead of a successful switch.
 - replacing `~/.codex/auth.json` affects new Codex sessions; an already-open session may need to be reopened

@@ -205,8 +205,7 @@ auth upload bundles the probe whatever it measured, because it is also the uploa
 its access token works ([§9](#9-the-disabled_refresh_token-mechanism),
 `bundledProbeWitnessesAccessToken`); the Hub's ingest gate and the upload's own window gate both
 refuse it as quota, so it still never becomes zero windows.
-`maybe_replace_*` then calls `/api/auth/fetch-best`. Two outcomes:
-- **`repair_auth`** — the hub authenticates the caller and hands back only an invalidated auth whose original `uploader_email` is that caller. Owner repair takes precedence over `refresh_current`, policy refusal, and shared candidate selection: a healthy pool candidate cannot hide the caller's dead contribution. The Codex guard installs it once so the contributor lands on the account they must repair, records `state_source=repair_auth_from_auth_pool`, and reports `owner_relogin_required`; this is an owner handback, not a usable replacement. While the installed digest is unchanged, sync does not re-upload it and ordinary guard cycles do not fetch another account, so the expected 401 cannot recreate the 15-minute switch loop. An explicit login changes the digest, releases the repair pin, and resumes normal upload/rotation. Claude retains its own store-specific repair flow.
+`maybe_replace_*` then calls `/api/auth/fetch-best`. A caller whose own uploaded account is dead is not special: the hub lends a healthy replacement under the normal gates, and the guard never pins a dead account or stops asking. (Until 2026-12-10 the hub handed the owner's dead credential back as `repair_auth` before any replacement and the Codex guard pinned it as `owner_relogin_required` without fetching again; stardust-GPU4 and a laptop, both holding the same dead `algorithm@stardust.ai` grant, sat without Codex for as long as nobody re-logged in. Availability for the people using a machine outranks pressuring the contributor, who still gets the invalidation mail, §12.1.) One outcome matters here:
 - **`replacement`** — install the better auth. If it's the same account it's an `auth_refreshed` (state `fetched_from_auth_pool`), else a true switch.
 
 ### 3.5 `disabled_refresh_token` client behavior (Phase-4 strip)
@@ -464,10 +463,10 @@ external stale-snapshot dispatch when called with `CRON_SECRET`.
 Code: `api/auth/fetch-best.js`.
 An explicit owner-only request is handled separately ([§20](#20-owner-only-accounts)).
 The shared-pool path has four branches:
-1. **Policy gate** ([§9b](#9b-the-premium-share-gate-libpremium-ratiojs)): refusals for an outdated reporter, unreported consumption, a user over the fair-share cap during scarcity, or a non-contributor during scarcity. All are cooldowns or states that lift by themselves or with a fix, never lockouts, and the `repair_auth` handback stays open through all of them.
+1. **Policy gate** ([§9b](#9b-the-premium-share-gate-libpremium-ratiojs)): refusals for an outdated reporter, unreported consumption, a user over the fair-share cap during scarcity, or a non-contributor during scarcity. All are cooldowns or states that lift by themselves or with a fix, never lockouts.
 2. **`refresh_current` mode** (`:93-142`): when `refresh_current && current_account_id`, fetch the same account's pooled blob and only return it if its AT is genuinely fresh (`accessTokenMsUntilExpiry === null || > 5 min`); otherwise fall through to a normal replacement (so an owner can't dead-lock on its own stale copy).
 3. **Normal replacement**: `bestAuthPoolEntry(...)` → `pickBestAuthPoolCandidate` ([§10](#10-selection-algorithm)). `selection_key` mixes email/requester/IP for stable selection. On a hit, `recordAuthPoolFetch(reason:"served")`.
-4. **Empty pool**: selection found nothing. A caller who supplies the pool gets `no_better_auth_available`; one who does not gets their own invalidated auth back to re-login (`repair_returned`) or a `pool_empty` notice, logged as `no_uploaded_auth`. This branch refuses nobody — there was nothing to serve either way — so it carries no rule, only the explanation. Rationing non-contributors happens in branch 1, while there is still something to ration.
+4. **Empty pool**: selection found nothing. A caller who supplies the pool gets `no_better_auth_available`; one who does not gets a `pool_empty` notice, logged as `no_uploaded_auth`. This branch refuses nobody — there was nothing to serve either way — so it carries no rule, only the explanation. Rationing non-contributors happens in branch 1, while there is still something to ration.
 
 In branches 2–3, when `disabled_refresh_token` is ON, the served blob is run through `stripRefreshToken` (`lib/fetch-best.js:30-51`) so the borrower gets an AT-only credential.
 
@@ -778,7 +777,7 @@ Each cycle decides, **per entry and independently**, whether to probe and whethe
 - **Refresh selectivity** (`refreshEntryIfNeeded`, when `disabled_refresh_token` ON): compute `accessTokenMsUntilExpiry(authJson, source)`; refresh only if within `REFRESH_THRESHOLD_MS = 1 h` (T-1h) of expiry — **unified for claude and codex**. Refreshed tokens are written back to the pool, and the *probe sees the fresh AT*.
 - **Probe** the (possibly refreshed) blob via the source-specific Python probe.
 - **Auth-invalid backstop**: if a probe reports a hard auth error in `disabled_refresh_token` mode but the worker skipped proactive refresh because the saved AT expiry looked far away, the worker force-refreshes the cloud RT once and probes again. Only a provider 400/401 from that forced refresh is treated as confirmed `refresh_token_rejected`; a successful forced refresh clears the stale AT failure.
-- **A deactivated workspace is not lent.** A probe answering `402 deactivated_workspace` is normalized to `WORKSPACE_DEACTIVATED_ERROR`; `isPoolIneligible` excludes such a report from candidate selection (2026-11-08, `derek@stardust.ai` Team). The owner still gets their own auth back via `repair_returned`.
+- **A deactivated workspace is not lent.** A probe answering `402 deactivated_workspace` is normalized to `WORKSPACE_DEACTIVATED_ERROR`; `isPoolIneligible` excludes such a report from candidate selection (2026-11-08, `derek@stardust.ai` Team).
 - **Delete-unusable** codex auths (Free plan, continuous 401, missing quota details, account-id migrated) (`shouldDeleteUnusableAuthPoolEntry`).
 - **Codex passive refresh capture**: if the probe's `refresh_capture` shows the codex CLI self-refreshed, write the refreshed blob back. (Coexists with proactive refresh without double-rotation: after a proactive refresh the AT is fresh, so the CLI won't refresh again.)
 - Persist the merged quota report (`upsertAuthPoolQuota`).
@@ -933,7 +932,7 @@ client INSTALLS it  ──►  then strips its local RT  ──►  state = fetc
     └─────────────────────────────────────────────────────────────────────┘
       │
       ▼
-RT truly dead (revoked elsewhere) ──► hard-dead ──► repair-handback ──► latest uploader re-login
+RT truly dead (revoked elsewhere) ──► hard-dead ──► machines using it fetch a healthy account; latest uploader is mailed to re-login
 ```
 
 **Who may declare the pooled credential dead.** Only the worker ever presents the pooled refresh
@@ -1022,11 +1021,6 @@ gets held back.**
 `api/auth/fetch-best.js` consults it before **both** fetch paths. 82% of pool traffic is
 `refresh_current`, so a gate covering only account switches would leave the subsidy that actually
 matters — the hub keeping one account's access token alive indefinitely — untouched.
-
-The `repair_auth` path stays open even while gated: it hands back the caller's own invalidated auth
-so they can re-login, borrows nothing from the pool, and locking someone out of fixing their own
-credentials would make the gate inescapable. Because the handback is actually served, its policy
-notices are advisory too; it must never arrive with a blocking `取号已限速` notice.
 
 ### Cooldown, not a block (non-contributors)
 
@@ -1216,8 +1210,7 @@ company tool over a Free plan or a broken login. What the pool actually lacked w
 suppliers against 28 borrowers, with 718 `no_better_auth_available` refusals in the window. So the
 rule buys supply rather than saving demand: a non-contributor is warned while the pool is healthy,
 and during scarcity draws once per cooldown instead of every five minutes, keeping the account
-already in their hand and getting their own dead auth handed back to re-login -- which is precisely
-how somebody stops being a non-contributor.
+already in their hand. Becoming a contributor means putting a working account in the pool.
 
 **The reporting gate is deliberately NOT scarcity-gated.** It is a measurement precondition, not a
 rationing rule. Gating it would be self-defeating: nobody fixes their reporter during abundance, so
@@ -1231,15 +1224,16 @@ it is an explicit access decision by an admin, not a scarcity-triggered rationin
 scarcity fail-open principle does not apply to it and the flag itself is its kill switch. It is
 also deliberately independent of the `premium_ratio_enforcement` kill switch: turning ratio-gate
 refusals off must not silently disarm an access rule an admin chose to enforce
-(`api/auth/fetch-best.js`). The repair path stays open — a refused non-contributor is still handed
-their own invalidated auth to re-login, which remains the way to stop being one. The refusal
+(`api/auth/fetch-best.js`). A person whose only upload died counts as a non-contributor here, so
+with the flag ON they are refused until they re-login and upload again (the owner-handback that used to
+exempt them was removed 2026-12-10, because it also left their machines without any account). The refusal
 notice (`contributionRequiredNotice`) names the admin decision, what counts as a valid account,
 and that renewal of the account currently in hand will also require contributing once its access
 token expires.
 
 **Owner renewal is not rationed.** A `refresh_current` request for an account the caller uploaded
 (`uploader_email` equals the token's email) bypasses the fair-share, contribution and
-`require_contribution` gates, as owner repair does. The hub is only keeping the caller's own
+`require_contribution` gates. The hub is only keeping the caller's own
 contribution alive, and an AT-only owner has no other way to mint a token: derek@'s claude access
 token lapsed during a (since replaced) demand-share cooldown on 2026-10-15, the hub refused 411 renewals of his own
 account over 14 days, and the CLI stayed logged out. The exemption covers the renewal only — if the
@@ -1248,7 +1242,7 @@ is evaluated again as a switch and rationed like any other. A served owner renew
 `owner_refreshed_current`, not `refreshed_current`: the latter completes (clears) a running cooldown
 cycle, and a renewal is not a hand-over, so the owner's next real switch must finish the wait it
 already started rather than queue for a fresh one. The version floor
-(`reporter_upgrade_required`) is bypassed too, as it is for owner repair. Of 2,370 renewals served
+(`reporter_upgrade_required`) is bypassed too, as it is for owner renewals. Of 2,370 renewals served
 2026-10-02..16, 369 were on the requester's own account; the cooldown log cannot tell renewals from
 switches, so the 679 cooldown refusals on an account the requester uploaded (two users) bound the
 change from above.
@@ -1292,7 +1286,7 @@ is a separate live kill switch: it stops refusals within one request while advis
 flowing. Notice wording follows the actual response, not merely the fact that scarcity exists: only
 a request refused inside its cooldown carries `contribution_cooldown` and the title `取号已限速`, and
 only a request refused by the cap carries `fair_share_cap` and `取号已暂停`; the first allowed request,
-a request after the interval, a kill-switch bypass, an owner renewal and an owner-repair handback
+a request after the interval, a kill-switch bypass and an owner renewal
 carry the corresponding warning instead. Turning enforcement off must never turn the warning off or claim a served request was
 refused.
 
@@ -1498,7 +1492,7 @@ Facts surfaced during the read that future maintainers should know:
 
 **Dashboard:** authenticated `/api/status` → render one availability state per account and save its revision + scoped `qrr.` ticket → while visible, check the singleton revision once per minute and on visibility regain → reload full status only after a change → fetch one account's bounded history only when its details open, with a five-minute browser cache. Only a missing token or explicit `401` returns the UI to login; transient failures retain the last data and retry.
 
-**Steady state (per machine, every 15 min):** probe local quota → if local auth changed, upload to pool (digest-gated) → publish quota snapshot → if quota low or dead, `fetch-best` → install replacement/refresh, or get own dead auth handed back for re-login.
+**Steady state (per machine, every 15 min):** probe local quota → if local auth changed, upload to pool (digest-gated) → publish quota snapshot → if quota low or dead, `fetch-best` → install replacement/refresh.
 
 **Steady state (hub, every ~15–35 min):** dedupe pool to one entry per account → prune stale sessions → for each account: skip-probe-if-fresh, central-refresh-if-near-expiry (T-1h, both sources, only under the flag), cloud-probe, delete-if-unusable, write quota → record a health snapshot.
 
@@ -1936,7 +1930,7 @@ two changes in one write transaction after deploying the server checks. This pre
 block until the credential can only be served to its owner.
 
 The owner uploads through the normal encrypted credential path and keeps the existing refresh
-handoff (§3.5). Upload, deletion, direct renewal, and invalidated-credential handback enforce the
+handoff (§3.5). Upload, deletion and direct renewal enforce the
 configured owner using the authenticated email. Shared candidate selection omits the account for
 every requester. Private quota and usage remain reportable and are left out of shared-pool runway
 and fair-share spend. The existing contribution exemption for a user who keeps a credential out

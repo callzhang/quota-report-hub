@@ -9,16 +9,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/quota-repor
 import quota_guard
 
 
-@pytest.mark.parametrize("response_key", ["replacement", "repair_auth"])
 @pytest.mark.parametrize("same_account", [False, True])
 @pytest.mark.parametrize("track_usage", [False, True])
 def test_failed_claude_install_never_records_a_success(
-    tmp_path, response_key, same_account, track_usage
+    tmp_path, same_account, track_usage
 ):
     current_id = "claude-current@example.com"
     target_id = current_id if same_account else "claude-target@example.com"
     credentials = {"claudeAiOauth": {"accessToken": "fixture-new", "refreshToken": "fixture-rt"}}
-    response = {response_key: {
+    response = {"replacement": {
         "account_id": target_id,
         "auth_json": json.dumps({
             "schema": "claude_credentials_v1", "account_id": target_id, "credentials": credentials,

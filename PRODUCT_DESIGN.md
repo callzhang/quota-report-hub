@@ -173,9 +173,7 @@ If a request presents an older hub-signed token, the server can verify the embed
   behavior:
   - looks at stored auth pool entries plus their latest effective quota metadata
   - allows fetching when the requester has uploaded at least one healthy auth in any supported source
-  - if the requester owns an invalidated auth, returns that auth as `repair_auth` before considering any healthy shared replacement; the guard installs the owner handback once and pins it until an explicit re-login changes the credential, rather than treating its expected 401 as a request for another shared account
-  - records every returned `repair_auth` as `repair_auth_returned` in `auth_pool_fetch_log`
-  - does not treat `repair_auth` as a usable replacement candidate
+  - an invalidated auth the requester uploaded earns no special handling: the requester is lent a healthy shared replacement under the normal rules, so a dead contribution never leaves a machine without an account
   - only compares candidates from the same source
   - excludes the current local account
   - excludes hard-invalidated accounts
@@ -186,7 +184,6 @@ If a request presents an older hub-signed token, the server can verify the embed
   - returns either:
     - a decrypted better auth plus latest effective quota metadata
     - or `replacement: null`
-  - may also return `repair_auth` when the requester has an invalidated upload that needs repair
 
 - `GET /api/status`
   auth:

@@ -8,7 +8,6 @@ import {
   recordAuthPoolRefreshAttempt,
   dbConfigured,
   getFeatureFlag,
-  getInvalidatedUploaderEntry,
   releaseAuthPoolRefreshLease,
   fetchPolicyInputs,
   poolScarcityState,
@@ -18,7 +17,7 @@ import {
 } from "../../lib/db.js";
 import { refreshSerializedAuthPoolEntry } from "../../lib/auth-pool-refresh.js";
 import { readJsonBody } from "../../lib/http.js";
-import { invalidatedEntryToRepairAuth, stripRefreshToken } from "../../lib/fetch-best.js";
+import { stripRefreshToken } from "../../lib/fetch-best.js";
 import { NOTICE_REPEAT_SECONDS, PREMIUM_RATIO_WINDOW_DAYS, evaluateFetchPolicy } from "../../lib/premium-ratio.js";
 import { SCARCITY_BURN_WINDOW_DAYS, fairShareFromState } from "../../lib/pool-scarcity.js";
 import { decryptAuthJson } from "../../lib/auth-pool.js";
@@ -169,20 +168,13 @@ export default async function handler(req, res) {
     return;
   }
 
-  const invalidatedEntry = await getInvalidatedUploaderEntry({
-    source,
-    uploaderEmail: authContext.email,
-    accountId: currentAccountId,
-  });
-  const repairAuth = invalidatedEntryToRepairAuth(invalidatedEntry);
-
   // Renewing the access token of an account the caller uploaded is not a draw on the shared pool:
   // the hub is only keeping the caller's own contribution alive. Rationing it cuts the owner off
   // from their own credential -- an AT-only owner whose token expires inside a cooldown has no way
   // to mint another and is simply logged out (derek@, claude, 2026-10-15: 32 consecutive
   // demand-share cooldown refusals, then a logged-out CLI that the pool's only claude account was
-  // sitting behind). Same footing as owner repair below, but narrower: it covers the renewal alone,
-  // and a request that falls through to switching accounts is rationed again.
+  // sitting behind). It covers the renewal alone, and a request that falls through to switching
+  // accounts is rationed again.
   const ownEntry = body?.refresh_current && currentAccountId
     && await canUseAuthPoolAccount(source, currentAccountId, authContext.email)
     ? await authPoolEntry(source, currentAccountId)
@@ -218,13 +210,10 @@ export default async function handler(req, res) {
     forced,
     requestClientVersion,
     poolScarce: fairShare.scarce,
-    // Owner repair is never a draw on the shared pool. It bypasses both the live ratio gate and
-    // the admin contribution requirement, so its notices must describe advice rather than a fetch
-    // that was blocked. The returned invalid auth is how its owner becomes a contributor again.
     requireContribution: rationed ? requireContribution : false,
     enforcementEnabled: enforcePolicy && rationed,
   });
-  const policy = evaluatePolicy({ rationed: !repairAuth && !ownRefresh });
+  const policy = evaluatePolicy({ rationed: !ownRefresh });
 
   // Live kill switch, separate from the hardcoded schedule: if a phase lands badly the flag turns
   // refusals off within one request, while advisory notices keep flowing so users still see where
@@ -232,44 +221,6 @@ export default async function handler(req, res) {
   // require_contribution is its own admin switch with its own kill path (turning the flag off);
   // the ratio-gate kill switch must not silently disarm it.
   const policyRefused = !policy.allowed;
-
-  if (repairAuth) {
-    // Ownership, not candidate quality, decides this path. getInvalidatedUploaderEntry matched the
-    // authenticated token email to the entry's original uploader_email, so this is the caller's
-    // own account to repair. Hand it back before refresh_current or shared candidate selection;
-    // otherwise a healthy pool entry lets the contributor borrow indefinitely while their dead
-    // contribution is never returned to them.
-    await recordAuthPoolFetch({
-      requesterEmail: authContext.email,
-      requesterId,
-      source,
-      servedEntry: invalidatedEntry,
-      reason: "repair_returned",
-      currentAccountId,
-      currentQuota,
-      clientVersion: requestClientVersion,
-    });
-    const repairIdentity = repairAuth.email || repairAuth.account_id;
-    res.statusCode = 200;
-    res.setHeader("Content-Type", "application/json; charset=utf-8");
-    res.end(JSON.stringify(withTokenUpgrade({
-      ok: true,
-      requested_by: authContext.email,
-      replacement: null,
-      repair_auth: repairAuth,
-      reason: "uploaded_auth_requires_reauth",
-      notices: [
-        ...policy.notices,
-        {
-          code: "owner_auth_requires_relogin",
-          title: "你贡献的账号需要重新登录",
-          message: `${repairIdentity} 已失效，已交还给你并暂停自动换号；重新登录后会恢复正常共享。`,
-          repeat_seconds: NOTICE_REPEAT_SECONDS,
-        },
-      ],
-    }, authContext)));
-    return;
-  }
 
   const refuseByPolicy = async (refused) => {
     await recordAuthPoolFetch({
@@ -384,7 +335,7 @@ export default async function handler(req, res) {
   // An owner renewal that could not be served in place now becomes a switch to somebody else's
   // account, which is a draw on the pool and is judged like one.
   if (ownRefresh) {
-    const switchPolicy = evaluatePolicy({ rationed: !repairAuth });
+    const switchPolicy = evaluatePolicy({ rationed: true });
     if (!switchPolicy.allowed) {
       await refuseByPolicy(switchPolicy);
       return;
@@ -408,8 +359,8 @@ export default async function handler(req, res) {
   if (!entry) {
     // Nothing borrowable exists right now. Selection has already run and come back empty, so this
     // branch refuses nobody -- it only reports that somebody is drawing on a pool they do not
-    // supply. Owner repair returned earlier, before candidate selection. Rationing
-    // non-contributors happens in the policy above, while there is still something to ration.
+    // supply. Rationing non-contributors happens in the policy above, while there is still
+    // something to ration.
     if (!policyInputs.hasHealthyUpload) {
       await recordAuthPoolFetch({
         requesterEmail: authContext.email,

@@ -395,8 +395,7 @@ python3 skills/quota-reporter/scripts/quota_guard.py
 - if Codex reports a usage-limit hit with one missing window, the guard derives a complete `0%` snapshot from structured reset metadata before posting to the hub
 - when a local source is low, sends `source + current account + current quota` to `/api/auth/fetch-best`
 - installs a replacement only when the server returns a strictly better auth for that same source
-- if the authenticated uploader has an invalidated Codex auth, the server returns that uploader's own account as `repair_auth` before considering any healthy shared replacement; the local guard installs the handback once, marks it `repair_auth_from_auth_pool`, and holds it stable at `owner_relogin_required` until an explicit login changes the credential digest. While repair is pending it is neither re-uploaded nor replaced, so its expected 401 cannot start an account-switch loop
-- each `repair_auth` return is also written to the audit log as `repair_auth_returned` and appears in the Users & Audit page
+- an uploader whose own Codex auth was invalidated is treated like anyone else who needs an account: the server lends a healthy shared replacement under the normal rules, so the machine keeps working while the owner re-logs in at their own pace (the owner is told by the invalidation mail, `SYSTEM_DESIGN.md` §12.1). The server no longer hands the dead credential back, and the guard no longer pins it
 
 5. If needed, trigger one immediate cloud probe cycle and watch the GitHub worker:
 

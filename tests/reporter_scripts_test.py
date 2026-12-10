@@ -380,9 +380,7 @@ class ReporterScriptsTest(unittest.TestCase):
             })
             scenarios = (
                 ("codex", "replacement", {"replacement": {"account_id": "new-codex", "auth_json": codex_blob}}),
-                ("codex", "repair", {"replacement": None, "repair_auth": {"account_id": "new-codex", "auth_json": codex_blob}}),
                 ("claude", "replacement", {"replacement": {"account_id": "new-claude", "auth_json": claude_blob}}),
-                ("claude", "repair", {"replacement": None, "repair_auth": {"account_id": "new-claude", "auth_json": claude_blob}}),
             )
             for provider, path_kind, fetched in scenarios:
                 with self.subTest(provider=provider, path=path_kind):
@@ -426,11 +424,7 @@ class ReporterScriptsTest(unittest.TestCase):
                                 self.token_usage_state,
                             )
 
-                    if provider == "codex" and path_kind == "repair":
-                        self.assertFalse(result["replaced"])
-                        self.assertTrue(result["repair_installed"])
-                    else:
-                        self.assertTrue(result["replaced"])
+                    self.assertTrue(result["replaced"])
                     boundary.assert_called_once()
                     self.assertEqual(boundary.call_args.kwargs["provider"], provider)
                     self.assertIs(boundary.call_args.kwargs["usage_state"], self.token_usage_state)
@@ -2754,7 +2748,6 @@ Reading additional input from stdin...
         self.assertTrue(owns("unchanged_local_auth"))
         # a participant, whatever refresh token it happens to hold
         self.assertFalse(owns("fetched_from_auth_pool"))
-        self.assertFalse(owns("repair_auth_from_auth_pool"))
         # the pool holds a different, newer credential than ours
         self.assertFalse(owns("server_kept_newer_auth"))
         self.assertFalse(owns("free_plan_excluded"))
@@ -4476,99 +4469,22 @@ Reading additional input from stdin...
         self.assertFalse(replacement["replaced"])
         self.assertEqual(replacement["reason"], "no_better_auth_available")
 
-    def test_maybe_replace_codex_auth_installs_owner_repair_auth_and_pins_it_for_relogin(self):
+    def test_maybe_replace_codex_auth_fetches_when_an_old_client_left_an_owner_relogin_pin(self):
+        # Before 2026-12-10 the hub handed an owner's dead credential back and the guard pinned it
+        # with state_source repair_auth_from_auth_pool, then returned without asking the hub again
+        # until the person logged in by hand (stardust-GPU4 and a laptop, both without Codex).
+        # known_auth.json files written back then still carry the pin; it must not stop a fetch.
         with tempfile.TemporaryDirectory() as temp_dir:
             base = Path(temp_dir)
             live_auth = base / "auth.json"
             known_auth_path = base / "known_auth.json"
-            original_auth = json.dumps({"tokens": {"account_id": "other"}})
-            live_auth.write_text(original_auth, encoding="utf-8")
-            config = {
-                "auth_pool_url": "https://quota-report-hub.vercel.app",
-                "auth_pool_user_token": "qrp_token",
-            }
-            codex_payload = {
-                "account_id": "other",
-                "status": "ok",
-                "reporter_name": "derek@macbook",
-                "windows": {"1week": {"remaining_percent": 29}},
-            }
-
-            repair_response = {
-                "ok": True,
-                "replacement": None,
-                "repair_auth": {
-                    "account_id": "junjie.zhou@stardust.ai",
-                    "digest": "digest-repair",
-                    "email": "junjie.zhou@stardust.ai",
-                    "plan_name": "Team",
-                    "auth_json": json.dumps({
-                        "tokens": {
-                            "account_id": "junjie.zhou@stardust.ai",
-                            "id_token": self._jwt({
-                                "email": "junjie.zhou@stardust.ai",
-                                "name": "Junjie",
-                                "https://api.openai.com/auth": {"chatgpt_plan_type": "team"},
-                            }),
-                        },
-                    }),
-                    "latest_report": None,
-                },
-                "reason": "uploaded_auth_requires_reauth",
-            }
-            with mock.patch.object(quota_guard, "fetched_auth_near_expiry", return_value=True):
-                with mock.patch.object(quota_guard, "fetch_best_auth", return_value=repair_response) as fetch:
-                    with mock.patch.object(
-                        quota_guard,
-                        "install_auth_with_usage_boundary",
-                        wraps=quota_guard.install_auth_with_usage_boundary,
-                    ) as boundary:
-                        replacement = quota_guard.maybe_replace_codex_auth(
-                            config,
-                            codex_payload,
-                            live_auth,
-                            known_auth_path,
-                            threshold_percent=20.0,
-                            weekly_threshold_percent=5.0,
-                            usage_state=self.token_usage_state,
-                        )
-            installed_auth = json.loads(live_auth.read_text(encoding="utf-8"))
-            known_auth = json.loads(known_auth_path.read_text(encoding="utf-8"))["sources"]["codex"]
-
-        self.assertTrue(fetch.call_args.kwargs["refresh_current"])
-        boundary.assert_called_once()
-        self.assertEqual(boundary.call_args.kwargs["provider"], "codex")
-        self.assertEqual(boundary.call_args.kwargs["from_account_id"], "other")
-        self.assertEqual(boundary.call_args.kwargs["to_account_id"], "junjie.zhou@stardust.ai")
-        self.assertFalse(replacement["replaced"])
-        self.assertTrue(replacement["repair"])
-        self.assertTrue(replacement["repair_required"])
-        self.assertTrue(replacement["repair_installed"])
-        self.assertEqual(replacement["reason"], "owner_relogin_required")
-        self.assertEqual(replacement["to_account_id"], "junjie.zhou@stardust.ai")
-        self.assertEqual(installed_auth["tokens"]["account_id"], "junjie.zhou@stardust.ai")
-        self.assertEqual(known_auth["account_id"], "junjie.zhou@stardust.ai")
-        self.assertEqual(known_auth["state_source"], "repair_auth_from_auth_pool")
-
-    def test_maybe_replace_codex_auth_keeps_pending_owner_repair_without_fetching(self):
-        with tempfile.TemporaryDirectory() as temp_dir:
-            base = Path(temp_dir)
-            live_auth = base / "auth.json"
-            known_auth_path = base / "known_auth.json"
-            repair_auth = {
-                "last_refresh": "2026-09-21T08:00:00Z",
+            live_auth.write_text(json.dumps({
                 "tokens": {
-                    "account_id": "provider-repair",
-                    "refresh_token": "rt.1.INVALIDOWNERREPAIR",
-                    "access_token": "expired-access-token",
-                    "id_token": self._jwt({
-                        "email": "derek@stardust.ai",
-                        "name": "Derek",
-                        "https://api.openai.com/auth": {"chatgpt_plan_type": "team"},
-                    }),
+                    "account_id": "owner@example.com",
+                    "access_token": "revoked-at",
+                    "id_token": self._jwt({"email": "owner@example.com"}),
                 },
-            }
-            live_auth.write_text(json.dumps(repair_auth), encoding="utf-8")
+            }), encoding="utf-8")
             metadata = quota_guard.auth_metadata(live_auth)
             quota_guard.write_known_auth_state(
                 source="codex",
@@ -4584,13 +4500,20 @@ Reading additional input from stdin...
                 "auth_pool_user_token": "qrp_token",
             }
             codex_payload = {
-                "account_id": "derek@stardust.ai",
+                "account_id": "owner@example.com",
                 "status": "error",
                 "error": "auth failed (401 unauthorized)",
                 "windows": {"5h": None, "1week": None},
             }
-
-            with mock.patch.object(quota_guard, "fetch_best_auth") as fetch:
+            borrowed = json.dumps({"tokens": {
+                "account_id": "healthy@example.com",
+                "access_token": "healthy-at",
+                "id_token": self._jwt({"email": "healthy@example.com"}),
+            }})
+            with mock.patch.object(quota_guard, "fetch_best_auth", return_value={
+                "ok": True,
+                "replacement": {"account_id": "healthy@example.com", "auth_json": borrowed},
+            }) as fetch:
                 replacement = quota_guard.maybe_replace_codex_auth(
                     config,
                     codex_payload,
@@ -4600,72 +4523,11 @@ Reading additional input from stdin...
                     weekly_threshold_percent=5.0,
                     usage_state=self.token_usage_state,
                 )
+            installed = json.loads(live_auth.read_text(encoding="utf-8"))
 
-        fetch.assert_not_called()
-        self.assertFalse(replacement["replaced"])
-        self.assertTrue(replacement["repair_required"])
-        self.assertTrue(replacement["repair_pending"])
-        self.assertEqual(replacement["reason"], "owner_relogin_required")
-        self.assertEqual(replacement["repair_account_id"], "derek@stardust.ai")
-
-    def test_maybe_replace_codex_auth_does_not_reinstall_same_invalidated_account(self):
-        with tempfile.TemporaryDirectory() as temp_dir:
-            base = Path(temp_dir)
-            live_auth = base / "auth.json"
-            known_auth_path = base / "known_auth.json"
-            original_auth = {
-                "tokens": {
-                    "account_id": "owner@example.com",
-                    "access_token": "at-only",
-                    "refresh_token": "rt.1." + "A" * 32,
-                    "id_token": self._jwt({"email": "owner@example.com", "sub": "owner@example.com"}),
-                }
-            }
-            live_auth.write_text(json.dumps(original_auth), encoding="utf-8")
-            config = {
-                "auth_pool_url": "https://quota-report-hub.vercel.app",
-                "auth_pool_user_token": "qrp_token",
-            }
-            codex_payload = {
-                "account_id": "owner@example.com",
-                "status": "error",
-                "error": "auth invalidated (token_invalidated)",
-                "windows": {"5h": {"remaining_percent": 0}, "1week": {"remaining_percent": 0}},
-            }
-            repair_auth_json = json.dumps({
-                "tokens": {
-                    "account_id": "owner@example.com",
-                    "access_token": "new-at-only",
-                    "refresh_token": "rt.1." + "B" * 32,
-                }
-            })
-
-            with mock.patch.object(quota_guard, "fetch_best_auth", return_value={
-                "ok": True,
-                "replacement": None,
-                "repair_auth": {
-                    "account_id": "owner@example.com",
-                    "digest": "digest-repair",
-                    "email": "owner@example.com",
-                    "plan_name": "Team",
-                    "auth_json": repair_auth_json,
-                    "latest_report": {"status": "error", "error": "token_invalidated"},
-                },
-                "reason": "uploaded_auth_requires_reauth",
-            }):
-                replacement = quota_guard.maybe_replace_codex_auth(
-                    config,
-                    codex_payload,
-                    live_auth,
-                    known_auth_path,
-                    threshold_percent=20.0,
-                    weekly_threshold_percent=5.0,
-                )
-
-            self.assertFalse(replacement["replaced"])
-            self.assertTrue(replacement["repair_required"])
-            self.assertEqual(replacement["reason"], "owner_relogin_required")
-            self.assertEqual(live_auth.read_text(encoding="utf-8"), json.dumps(original_auth))
+        fetch.assert_called_once()
+        self.assertTrue(replacement["replaced"])
+        self.assertEqual(installed["tokens"]["account_id"], "healthy@example.com")
 
     def test_uploaded_invalidated_auths_filters_by_current_viewer_rejected_refresh_tokens(self):
         status_payload = {
@@ -6488,110 +6350,6 @@ Reading additional input from stdin...
         post_auth_pool_entry.assert_not_called()
         self.assertFalse(result["uploaded"])
         self.assertEqual(result["reason"], "unchanged_auth_recently_reuploaded")
-
-    def test_sync_current_codex_auth_pool_keeps_unchanged_owner_repair_local(self):
-        with tempfile.TemporaryDirectory() as temp_dir:
-            base = Path(temp_dir)
-            auth_path = base / "auth.json"
-            known_auth_path = base / "known_auth.json"
-            auth_path.write_text(
-                json.dumps(
-                    {
-                        "last_refresh": "2026-09-21T08:00:00Z",
-                        "tokens": {
-                            "account_id": "provider-repair",
-                            "refresh_token": "rt.1.INVALIDOWNERREPAIR",
-                            "access_token": "expired-access-token",
-                            "id_token": self._jwt({
-                                "email": "derek@stardust.ai",
-                                "name": "Derek",
-                                "https://api.openai.com/auth": {"chatgpt_plan_type": "team"},
-                            }),
-                        },
-                    }
-                ),
-                encoding="utf-8",
-            )
-            metadata = quota_guard.auth_metadata(auth_path)
-            quota_guard.write_known_auth_state(
-                source="codex",
-                metadata=metadata,
-                known_auth_path=known_auth_path,
-                last_uploaded_digest=metadata["digest"],
-                last_uploaded_account_id=metadata["account_id"],
-                last_uploaded_auth_last_refresh=metadata["auth_last_refresh"],
-                state_source="repair_auth_from_auth_pool",
-            )
-
-            with mock.patch("quota_reporters.post_auth_pool_entry") as post_auth_pool_entry:
-                result = quota_guard.sync_current_codex_auth_pool(
-                    "https://quota-report-hub.vercel.app",
-                    "qrp_token",
-                    auth_path=auth_path,
-                    known_auth_path=known_auth_path,
-                )
-
-        post_auth_pool_entry.assert_not_called()
-        self.assertFalse(result["uploaded"])
-        self.assertEqual(result["reason"], "repair_auth_pending_owner_relogin")
-
-    def test_sync_current_codex_auth_pool_resumes_after_owner_relogin_changes_auth(self):
-        with tempfile.TemporaryDirectory() as temp_dir:
-            base = Path(temp_dir)
-            auth_path = base / "auth.json"
-            known_auth_path = base / "known_auth.json"
-            auth_path.write_text(
-                json.dumps(
-                    {
-                        "last_refresh": "2026-09-21T08:00:00Z",
-                        "tokens": {
-                            "account_id": "provider-repair",
-                            "refresh_token": "rt.1.INVALIDOWNERREPAIR",
-                            "access_token": "expired-access-token",
-                            "id_token": self._jwt({"email": "derek@stardust.ai"}),
-                        },
-                    }
-                ),
-                encoding="utf-8",
-            )
-            old_metadata = quota_guard.auth_metadata(auth_path)
-            quota_guard.write_known_auth_state(
-                source="codex",
-                metadata=old_metadata,
-                known_auth_path=known_auth_path,
-                last_uploaded_digest=old_metadata["digest"],
-                last_uploaded_account_id=old_metadata["account_id"],
-                last_uploaded_auth_last_refresh=old_metadata["auth_last_refresh"],
-                state_source="repair_auth_from_auth_pool",
-            )
-            auth_path.write_text(
-                json.dumps(
-                    {
-                        "last_refresh": "2026-09-21T09:00:00Z",
-                        "tokens": {
-                            "account_id": "provider-repair",
-                            "refresh_token": "rt.1.REPAIREDGENERATION",
-                            "access_token": "fresh-access-token",
-                            "id_token": self._jwt({"email": "derek@stardust.ai"}),
-                        },
-                    }
-                ),
-                encoding="utf-8",
-            )
-
-            with mock.patch("quota_reporters.post_auth_pool_entry", return_value={
-                "ok": True,
-                "entry": {"account_id": "derek@stardust.ai"},
-            }) as post_auth_pool_entry:
-                result = quota_guard.sync_current_codex_auth_pool(
-                    "https://quota-report-hub.vercel.app",
-                    "qrp_token",
-                    auth_path=auth_path,
-                    known_auth_path=known_auth_path,
-                )
-
-        post_auth_pool_entry.assert_called_once()
-        self.assertTrue(result["uploaded"])
 
     def test_sync_current_codex_auth_pool_skips_free_plan_uploads(self):
         with tempfile.TemporaryDirectory() as temp_dir:

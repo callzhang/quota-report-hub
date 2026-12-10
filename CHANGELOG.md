@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-12-10
+
+### Removed
+- The owner-repair handback. `fetch-best` no longer returns a caller's own invalidated upload as
+  `repair_auth` ahead of every healthy replacement, and the guards no longer install it or pin it as
+  `owner_relogin_required`. The pin made the guard return before asking the hub again, so two
+  machines holding the same revoked Codex grant (stardust-GPU4 and a laptop, `algorithm@stardust.ai`)
+  stayed without Codex until someone re-logged in by hand. A machine now fetches a healthy shared
+  account the same cycle its own dies; the owner is still mailed to re-login (`SYSTEM_DESIGN.md` §12.1).
+  `known_auth.json` files that still carry the old pin need no cleanup. With `require_contribution`
+  ON, a person whose only upload died is refused like any other non-contributor.
+
 ## 2026-11-25
 
 ### Changed
