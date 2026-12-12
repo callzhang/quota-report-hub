@@ -71,6 +71,18 @@ CLAUDE_TUI_PROBE_UNAVAILABLE = probe_claude_auth_blob is None or probe_claude_au
 
 class ReporterScriptsTest(unittest.TestCase):
     def setUp(self):
+        self.sync_pending_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.sync_pending_dir.cleanup)
+        self.sync_pending_guard = mock.patch.object(
+            quota_guard, "codex_sync_pending_path", return_value=Path(self.sync_pending_dir.name) / "pending"
+        )
+        self.sync_pending_guard.start()
+        self.addCleanup(self.sync_pending_guard.stop)
+        self.codex_identity_verification_guard = mock.patch.object(
+            quota_guard, "verify_codex_running_identity", return_value={"verified": True, "reason": "account_identity_checked"}
+        )
+        self.codex_identity_verification_guard.start()
+        self.addCleanup(self.codex_identity_verification_guard.stop)
         # probe_claude asks the provider whether the installed token may do inference. Tests never
         # reach the network; the ones about that check patch this with the answer they need.
         self.inference_probe_guard = mock.patch.object(
@@ -5402,7 +5414,7 @@ Reading additional input from stdin...
         self.assertTrue(result["codex_app_server"]["restarted"])
         self.assertEqual(result["codex_app_server"]["trigger"], "codex_auth_changed")
 
-    def test_fetch_restarts_managed_daemon_when_activity_identity_is_unknown(self):
+    def test_fetch_defers_managed_daemon_when_activity_identity_is_unknown(self):
         args = mock.Mock(
             auth_pool_url="https://quota-report-hub.vercel.app",
             auth_pool_user_token="qrp_token",
@@ -5437,8 +5449,95 @@ Reading additional input from stdin...
                                             with mock.patch.object(quota_guard, "restart_codex_app_server", return_value={"ok": True, "restarted": True}) as restart:
                                                 result = quota_guard.run_guard(args)
 
+        restart.assert_not_called()
+        self.assertEqual(result["codex_app_server"]["reason"], "codex_app_server_identity_unknown")
+
+    @mock.patch.object(quota_guard, "auth_metadata", return_value={"email": "new@example.invalid"})
+    def test_idle_mismatched_account_is_reconciled(self, metadata):
+        args = mock.Mock(
+            auth_pool_url="https://quota-report-hub.vercel.app",
+            auth_pool_user_token="qrp_token",
+            codex_auth_path=Path("/tmp/auth.json"),
+            known_auth_path=Path("/tmp/known_auth.json"),
+            claude_home=Path("/tmp/claude"),
+            threshold_percent=20.0,
+            weekly_threshold_percent=5.0,
+            no_toast=True,
+            no_restart_codex_app_server=False,
+        )
+        with mock.patch.object(quota_guard, "load_config", return_value={
+            "auth_pool_url": "https://quota-report-hub.vercel.app",
+            "auth_pool_user_token": "qrp_token",
+        }):
+            with mock.patch.object(quota_guard, "current_codex_payload", return_value={"account_id": "current"}):
+                with mock.patch.object(quota_guard, "probe_claude", return_value={"account_id": "claude-a", "status": "ok"}):
+                    with mock.patch.object(quota_guard, "sync_current_codex_auth_pool", return_value={"ok": True, "uploaded": False}):
+                        with mock.patch.object(quota_guard, "sync_current_claude_auth_pool", return_value={"ok": True, "uploaded": False}):
+                            with mock.patch.object(quota_guard, "maybe_replace_codex_auth", return_value={"ok": True, "replaced": False}):
+                                with mock.patch.object(quota_guard, "maybe_replace_claude_auth", return_value={"ok": True, "replaced": False}):
+                                    with mock.patch.object(
+                                        quota_guard,
+                                        "guard_codex_app_server_processes",
+                                        return_value=[{"pid": 123, "started_at_epoch": 1.0, "args": "codex app-server"}],
+                                    ):
+                                        with mock.patch.object(
+                                            quota_guard,
+                                            "codex_app_server_activity",
+                                            return_value={"status": "idle", "reason": "app_server_read", "app_server_pid": 123, "email": "old@example.invalid"},
+                                        ):
+                                            with mock.patch.object(quota_guard, "restart_codex_app_server", return_value={"ok": True, "restarted": True}) as restart:
+                                                result = quota_guard.run_guard(args)
+
         restart.assert_called_once()
-        self.assertEqual(result["codex_app_server"]["trigger"], "codex_fetch")
+        self.assertEqual(result["codex_app_server"]["trigger"], "codex_account_mismatch")
+
+    def test_fetch_defers_managed_daemon_while_thread_active(self):
+        args = mock.Mock(
+            auth_pool_url="https://quota-report-hub.vercel.app",
+            auth_pool_user_token="qrp_token",
+            codex_auth_path=Path("/tmp/auth.json"),
+            known_auth_path=Path("/tmp/known_auth.json"),
+            claude_home=Path("/tmp/claude"),
+            threshold_percent=20.0,
+            weekly_threshold_percent=5.0,
+            no_toast=True,
+            no_restart_codex_app_server=False,
+        )
+        with mock.patch.object(quota_guard, "load_config", return_value={
+            "auth_pool_url": "https://quota-report-hub.vercel.app",
+            "auth_pool_user_token": "qrp_token",
+        }):
+            with mock.patch.object(quota_guard, "current_codex_payload", return_value={"account_id": "current"}):
+                with mock.patch.object(quota_guard, "probe_claude", return_value={"account_id": "claude-a", "status": "ok"}):
+                    with mock.patch.object(quota_guard, "sync_current_codex_auth_pool", return_value={"ok": True, "uploaded": False}):
+                        with mock.patch.object(quota_guard, "sync_current_claude_auth_pool", return_value={"ok": True, "uploaded": False}):
+                            with mock.patch.object(quota_guard, "maybe_replace_codex_auth", return_value={"ok": True, "replaced": True}):
+                                with mock.patch.object(quota_guard, "maybe_replace_claude_auth", return_value={"ok": True, "replaced": False}):
+                                    with mock.patch.object(
+                                        quota_guard,
+                                        "guard_codex_app_server_processes",
+                                        return_value=[{"pid": 123, "started_at_epoch": 1.0, "args": "codex app-server"}],
+                                    ):
+                                        with mock.patch.object(
+                                            quota_guard,
+                                            "codex_app_server_activity",
+                                            return_value={"status": "active", "reason": "active_threads", "active_thread_count": 1, "app_server_pid": 123},
+                                        ):
+                                            with mock.patch.object(quota_guard, "restart_codex_app_server", return_value={"ok": True, "restarted": True}) as restart:
+                                                result = quota_guard.run_guard(args)
+                                                restart.assert_not_called()
+                                                self.assertTrue(quota_guard.codex_sync_pending_path(args.known_auth_path).exists())
+                                                with mock.patch.object(quota_guard, "maybe_replace_codex_auth", return_value={"ok": True, "replaced": False}), mock.patch.object(quota_guard, "codex_app_server_activity", return_value={"status": "idle", "reason": "app_server_read", "app_server_pid": 123}):
+                                                    with mock.patch.object(quota_guard, "verify_codex_running_identity", return_value={"verified": False}):
+                                                        unverified = quota_guard.run_guard(args)
+                                                    self.assertFalse(unverified["codex_app_server"]["verification"]["verified"])
+                                                    self.assertTrue(quota_guard.codex_sync_pending_path(args.known_auth_path).exists())
+                                                    resumed = quota_guard.run_guard(args)
+
+        self.assertEqual(result["codex_app_server"]["reason"], "active_codex_agents")
+        self.assertEqual(restart.call_count, 2)
+        self.assertEqual(resumed["codex_app_server"]["trigger"], "codex_fetch")
+        self.assertFalse(quota_guard.codex_sync_pending_path(args.known_auth_path).exists())
 
     def _run_guard_with_pending_codex_handoff(self, local_codex_pids, disk_refresh_token="none"):
         args = mock.Mock(

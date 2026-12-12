@@ -86,6 +86,7 @@ from quota_reporters import (
     write_known_auth_state,
 )
 import token_usage_repair
+from codex_server_inspect import inspect_managed_server
 from token_usage_collector import collect_and_report_token_usage
 from token_usage_state import TokenUsageState
 
@@ -1795,6 +1796,35 @@ def stale_codex_app_server_for_auth(codex_auth_path: Path, processes: list[dict]
     }
 
 
+def codex_sync_pending_path(known_auth_path: Path) -> Path:
+    return known_auth_path.with_name(known_auth_path.name + ".codex-sync-pending")
+
+
+def mark_codex_sync_pending(known_auth_path: Path) -> None:
+    path = codex_sync_pending_path(known_auth_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_CREAT | os.O_WRONLY, 0o600)
+    os.close(fd)
+
+
+def clear_codex_sync_pending(known_auth_path: Path) -> None:
+    codex_sync_pending_path(known_auth_path).unlink(missing_ok=True)
+
+
+def verify_codex_running_identity(codex_auth_path: Path) -> dict:
+    try:
+        running = inspect_managed_server(Path.home() / ".codex/app-server-control/app-server-control.sock")
+        disk = auth_metadata(codex_auth_path)
+        comparisons = []
+        if running.get("email") and disk.get("email"):
+            comparisons.append(running["email"].lower() == disk["email"].lower())
+        if running.get("workspace_id") and disk.get("provider_account_id"):
+            comparisons.append(running["workspace_id"] == disk["provider_account_id"])
+        return {"verified": bool(comparisons) and all(comparisons), "reason": "account_identity_checked" if comparisons else "account_identity_unavailable"}
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError, EOFError) as error:
+        return {"verified": False, "reason": "account_verification_failed", "error_type": type(error).__name__}
+
+
 def codex_app_server_activity(
     snapshot_path: Path = CODEX_ACTIVITY_SNAPSHOT_PATH,
     *,
@@ -1804,6 +1834,13 @@ def codex_app_server_activity(
     try:
         snapshot = json.loads(snapshot_path.read_text(encoding="utf-8"))
     except (OSError, ValueError, TypeError):
+        # Linux managed daemons expose both an authenticated local socket peer and thread state.
+        # A missing Desktop exporter must not make the server permanently impossible to reconcile.
+        if platform.system().lower() == "linux":
+            try:
+                return inspect_managed_server(Path.home() / ".codex/app-server-control/app-server-control.sock")
+            except (OSError, ValueError, TypeError, KeyError, RuntimeError, EOFError) as error:
+                return {"status": "unknown", "reason": "app_server_inspection_failed", "error_type": type(error).__name__}
         return {"status": "unknown", "reason": "snapshot_unavailable"}
     if not isinstance(snapshot, dict) or snapshot.get("schema_version") != 1:
         return {"status": "unknown", "reason": "snapshot_schema_invalid"}
@@ -3086,15 +3123,45 @@ def run_guard(args: argparse.Namespace) -> dict:
     codex_activity = codex_app_server_activity()
     codex_processes = guard_codex_app_server_processes()
     codex_identity = current_codex_app_server(codex_activity, codex_processes)
-    if (
+    disk_account = {}
+    if codex_activity.get("email") or codex_activity.get("workspace_id"):
+        try:
+            disk_account = auth_metadata(args.codex_auth_path)
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    disk_email = disk_account.get("email")
+    server_email = codex_activity.get("email")
+    disk_workspace = disk_account.get("provider_account_id")
+    server_workspace = codex_activity.get("workspace_id")
+    account_mismatch = bool(
+        (disk_email and server_email and disk_email.lower() != server_email.lower())
+        or (disk_workspace and server_workspace and disk_workspace != server_workspace)
+    )
+    codex_fetch = bool(
         codex_replacement.get("replaced")
         or codex_replacement.get("auth_refreshed")
         or codex_replacement.get("auth_fetched")
-    ) and not getattr(args, "no_restart_codex_app_server", False):
-        # An explicit fetch must take effect in the daemon, even when the Desktop activity
-        # exporter is absent. The daemon command targets this user's managed server.
+    )
+    if codex_fetch:
+        mark_codex_sync_pending(args.known_auth_path)
+    sync_pending = codex_sync_pending_path(args.known_auth_path).exists()
+    if (
+        sync_pending and not getattr(args, "no_restart_codex_app_server", False)
+        and codex_activity.get("status") == "idle"
+        and (not codex_processes or codex_identity.get("status") == "known")
+    ):
+        # Fetch changes the file, but cannot safely interrupt another thread using the daemon.
         codex_app_server = timed_guard_step(timings, "codex_app_server", restart_codex_app_server)
         codex_app_server["trigger"] = "codex_fetch"
+        if codex_app_server.get("restarted"):
+            verification = (
+                verify_codex_running_identity(args.codex_auth_path)
+                if codex_activity.get("reason") == "app_server_read"
+                else {"verified": None, "reason": "activity_exporter_cannot_verify_identity"}
+            )
+            codex_app_server["verification"] = verification
+            if verification.get("verified") is not False:
+                clear_codex_sync_pending(args.known_auth_path)
     elif codex_activity.get("status") != "idle":
         # A PID only proves an app-server exists; this exporter proves whether it hosts work. No
         # snapshot is deliberately not evidence of idleness, so an upgrade cannot interrupt a task
@@ -3120,7 +3187,7 @@ def run_guard(args: argparse.Namespace) -> dict:
             "app_server_identity": codex_identity,
         }
         timings["codex_app_server"] = 0.0
-    elif codex_auth_changed:
+    elif codex_auth_changed or account_mismatch:
         if getattr(args, "no_restart_codex_app_server", False):
             codex_app_server = {
                 "restarted": False,
@@ -3136,7 +3203,7 @@ def run_guard(args: argparse.Namespace) -> dict:
                 "codex_app_server",
                 lambda: restart_or_retire_idle_codex_app_server(target_processes),
             )
-            codex_app_server["trigger"] = "codex_auth_changed"
+            codex_app_server["trigger"] = "codex_account_mismatch" if account_mismatch else "codex_auth_changed"
             codex_app_server["app_server_identity"] = codex_identity
     else:
         stale_check = (

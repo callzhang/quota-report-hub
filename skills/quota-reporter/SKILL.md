@@ -197,7 +197,7 @@ Operational notes:
 - A Claude replacement is successful only after the credential installer verifies
   the active access token. Failed verification leaves the known-account binding unchanged and
   reports a guard-step error instead of a successful switch.
-- replacing `~/.codex/auth.json` affects new Codex sessions; an already-open session may need to be reopened
+- replacing `~/.codex/auth.json` does not automatically update a running app-server. After a fetch the guard waits until the exact server has no active threads before restarting it. On Linux the guard can query the user-owned app-server control socket directly when a Desktop activity snapshot is unavailable; otherwise an unknown or unidentifiable state blocks maintenance. On later cycles, mismatched account/workspace identities and newer auth files remain eligible for reconciliation.
 - the guard never launches `codex login`; it sends `SIGTERM` only to the exporter-identified unmanaged app-server listener PID after a fresh idle snapshot, and never signals an active, unknown, stale, ambiguous, or unverified process set
 - the local config file contains a personal token and should stay private
 - the cloud dashboard shows the latest effective quota for each auth entry
