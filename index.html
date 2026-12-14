@@ -1449,7 +1449,8 @@
                   const who = escapeHtml(fl.requester_email);
                   const label = repaired ? `↩ ${who}` : who;
                   const title = repaired ? ' title="returned to owner for re-login"' : "";
-                  return `<div class="wrap"><span class="email-tag"${title} style="background:${emailColor(fl.requester_email)}">${label}</span></div>`;
+                  const disabled = fl.disabled_at ? ' <span class="meta" title="Hub access disabled; this is a previous assignment">已停用</span>' : "";
+                  return `<div class="wrap"><span class="email-tag"${title} style="background:${emailColor(fl.requester_email)}">${label}</span>${disabled}</div>`;
                 }).join("") + `<div class="meta wrap">${formatAge(age)}</div>`;
               })()}</td>
             <td>${availabilityCell(item)}</td>

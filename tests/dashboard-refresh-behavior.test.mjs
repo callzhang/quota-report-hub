@@ -142,6 +142,17 @@ async function dashboardHarness(fetchImpl, initialToken = "old-token", { notific
   };
 }
 
+test("Fetched By marks disabled users without marking enabled users", async () => {
+  const payload = { ...statusPayload(1, "revision-ticket"), items: [quotaItem()], active_assignments: [
+    { source: "claude", active_account_id: "acct-1", requester_email: "disabled@example.com", disabled_at: "2026-12-14T00:00:00Z", fetched_at: "2026-12-14T00:00:00Z" },
+    { source: "claude", active_account_id: "acct-1", requester_email: "active@example.com", disabled_at: null, fetched_at: "2026-12-14T00:00:00Z" },
+  ] };
+  const harness = await dashboardHarness(async () => response(200, payload));
+  const markup = harness.element("rows").innerHTML;
+  assert.match(markup, /disabled@example\.com<\/span> <span class="meta"[^>]*>已停用<\/span>/);
+  assert.match(markup, /active@example\.com<\/span><\/div>/);
+});
+
 test("mixed quota history colors expired evidence gray without graying current evidence", async () => {
   const harness = await dashboardHarness(async (url) => {
     if (url === "/api/status") return response(200, statusPayload(1, "revision-ticket"));
