@@ -491,6 +491,9 @@ assignments and does not represent current ownership after a non-serve request.
 Assignments belonging to a disabled Hub user remain visible with an “已停用” label: they are prior
 assignments, not evidence of current Hub access. The historical fetch log is retained. Disabling or
 re-enabling a user advances the dashboard revision, so open dashboards reload the changed standing.
+The column puts enabled users first (three shown before an expandable remainder) and groups disabled
+users behind a labelled count; each expanded disabled record retains its status and full address.
+An open group remains open across dashboard refreshes.
 
 The browser keys in-flight full-status requests by the exact session token and a request generation. Pasting or clearing a token invalidates older generations, so a delayed response from the previous session cannot clear or overwrite the current session. Revision responses also recheck tab visibility immediately before requesting full status.
 

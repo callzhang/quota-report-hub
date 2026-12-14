@@ -149,8 +149,10 @@ test("Fetched By marks disabled users without marking enabled users", async () =
   ] };
   const harness = await dashboardHarness(async () => response(200, payload));
   const markup = harness.element("rows").innerHTML;
-  assert.match(markup, /disabled@example\.com<\/span> <span class="meta"[^>]*>已停用<\/span>/);
+  assert.match(markup, /<summary>已停用 1 位 · 查看<\/summary>/);
+  assert.match(markup, /disabled@example\.com<\/span><span class="assignment-disabled">已停用<\/span>/);
   assert.match(markup, /active@example\.com<\/span><\/div>/);
+  assert.ok(markup.indexOf("active@example.com") < markup.indexOf("disabled@example.com"));
 });
 
 test("mixed quota history colors expired evidence gray without graying current evidence", async () => {

@@ -408,6 +408,16 @@
         border: 1px solid rgba(128, 128, 128, 0.25);
       }
 
+      .assignment-list { display: grid; gap: 5px; min-width: 0; }
+      .assignment-person { display: flex; align-items: flex-start; gap: 6px; min-width: 0; }
+      .assignment-person .email-tag { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+      .assignment-person.is-disabled .email-tag { background: rgba(109, 97, 84, 0.07); color: #62584e; }
+      .assignment-disabled { flex: none; color: #8b4634; font-size: 11px; line-height: 19px; white-space: nowrap; }
+      .assignment-more summary { color: var(--accent); cursor: pointer; font-size: 12px; line-height: 1.5; }
+      .assignment-more summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+      .assignment-more .assignment-list { margin-top: 6px; }
+      .assignment-age { margin-top: 2px; font-size: 11px; }
+
       .status-chip {
         display: inline-flex;
         align-items: center;
@@ -1428,6 +1438,8 @@
           `<article class="card"><div class="meta">Latest upload</div><strong class="text">${escapeHtml(items[0]?.email || items[0]?.uploader_email || "n/a")}</strong><div class="meta wrap">${formatDate(items[0]?.uploaded_at)}</div></article>`
         ].join("");
 
+        const openAssignmentGroups = new Set(Array.from(rows.querySelectorAll("details[data-assignment-group][open]"),
+          (element) => element.dataset.assignmentGroup));
         closeAvailabilityPopover();
         accountItems.clear();
         rows.innerHTML = items.map((item) => `
@@ -1444,14 +1456,23 @@
                 const flList = assignmentsByAccount.get(`${item.source}:${item.account_id}`);
                 if (!flList || !flList.length) return `<div class="meta">-</div>`;
                 const age = Math.max(0, Math.floor((Date.now() - Date.parse(flList[0].fetched_at || "")) / 1000));
-                return flList.map((fl) => {
+                const renderPerson = (fl) => {
                   const repaired = fl.reason === "repair_returned";
                   const who = escapeHtml(fl.requester_email);
                   const label = repaired ? `↩ ${who}` : who;
                   const title = repaired ? ' title="returned to owner for re-login"' : "";
-                  const disabled = fl.disabled_at ? ' <span class="meta" title="Hub access disabled; this is a previous assignment">已停用</span>' : "";
-                  return `<div class="wrap"><span class="email-tag"${title} style="background:${emailColor(fl.requester_email)}">${label}</span>${disabled}</div>`;
-                }).join("") + `<div class="meta wrap">${formatAge(age)}</div>`;
+                  const disabled = fl.disabled_at ? '<span class="assignment-disabled">已停用</span>' : "";
+                  const background = fl.disabled_at ? "" : ` style="background:${emailColor(fl.requester_email)}"`;
+                  return `<div class="assignment-person${fl.disabled_at ? " is-disabled" : ""}"><span class="email-tag"${title}${background}>${label}</span>${disabled}</div>`;
+                };
+                const enabled = flList.filter((fl) => !fl.disabled_at);
+                const disabled = flList.filter((fl) => fl.disabled_at);
+                const group = (kind, label, people) => {
+                  if (!people.length) return "";
+                  const key = `${item.source}:${item.account_id}:${kind}`;
+                  return `<details class="assignment-more" data-assignment-group="${escapeHtml(key)}"${openAssignmentGroups.has(key) ? " open" : ""}><summary>${label}</summary><div class="assignment-list">${people.map(renderPerson).join("")}</div></details>`;
+                };
+                return `<div class="assignment-list">${enabled.slice(0, 3).map(renderPerson).join("")}${group("enabled", `还有 ${Math.max(0, enabled.length - 3)} 位使用者`, enabled.slice(3))}${group("disabled", `已停用 ${disabled.length} 位 · 查看`, disabled)}<div class="meta assignment-age">最近记录 ${formatAge(age)}</div></div>`;
               })()}</td>
             <td>${availabilityCell(item)}</td>
           </tr>
