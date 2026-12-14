@@ -13,6 +13,7 @@ function makeElement() {
     value: "",
     disabled: false,
     listeners,
+    setAttribute(name, value) { this[name] = value; },
     addEventListener(type, listener) { listeners[type] = listener; },
     click() { listeners.click?.(); },
     querySelector(selector) {
@@ -191,6 +192,8 @@ test("disable controls render for admin viewers on non-admin rows only", async (
     { email: "gone@example.com", admin_role: null, disabled_at: "2026-09-02T00:00:00Z", disabled_by: "owner@example.com", last_token_issued_at: "2026-09-03T00:01:00Z" },
   ];
   const harness = await usersHarness({ ...samplePayload({ userCount: 0, logCount: 0 }), viewer_admin_role: "admin", users });
+  assert.doesNotMatch(harness.element("users-rows").innerHTML, /gone@example.com/);
+  harness.element("toggle-disabled").click();
   const html = harness.element("users-rows").innerHTML;
   assert.equal((html.match(/data-set-disabled="true"/g) || []).length, 1);
   assert.match(html, /data-set-disabled="true" data-email="active@example.com"/);
@@ -202,4 +205,6 @@ test("disable controls render for admin viewers on non-admin rows only", async (
   const memberHtml = harness.element("users-rows").innerHTML;
   assert.doesNotMatch(memberHtml, /data-set-disabled/);
   assert.match(memberHtml, /disabled-mark/);
+  harness.element("toggle-disabled").click();
+  assert.doesNotMatch(harness.element("users-rows").innerHTML, /gone@example.com/);
 });

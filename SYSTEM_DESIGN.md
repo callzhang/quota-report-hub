@@ -1914,6 +1914,8 @@ silent success. `GET /api/users` returns `disabled_at`/`disabled_by` to everyone
 colleague has no access) but `viewer_admin_role` and per-row `admin_role` to admins only, matching
 §6.7's rule that who administers is not member-facing. The Users page renders Disable/Enable only for
 admin viewers and only on non-admin rows.
+The Token Holders table defaults to enabled users and offers a toggle to include disabled users;
+the summary shows both counts, and the fetch log retains historical activity for audit.
 
 **What it does not do.**
 - Pool entries the person uploaded stay in the pool: they are company seats, and removing one is

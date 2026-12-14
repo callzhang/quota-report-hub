@@ -311,6 +311,8 @@
 
       <section class="panel section">
         <h2>Token Holders</h2>
+        <div class="meta wrap">Showing enabled users by default. Disabled users remain available for review.</div>
+        <button type="button" class="button" id="toggle-disabled" aria-pressed="false">Show disabled users</button>
         <div class="table-shell">
           <table>
             <thead>
@@ -397,6 +399,8 @@
       let fairShareWindowDays = 3;
       let teamSpend = 0;
       let fairShare = [];
+      let allUsers = [];
+      let showDisabled = false;
 
       // Rows arrive newest-first from the API (users by last_token_issued_at DESC, fetch log by
       // fetched_at DESC); the pager only slices, so page 1 is always the most recent activity.
@@ -642,16 +646,18 @@
         teamSpend = users.reduce((acc, u) => acc + Number(u.spend_usd || 0), 0);
         document.getElementById("users-spend-header").textContent = `Pool Spend (${spendWindowDays}d)`;
 
-        summary.textContent = `Generated ${formatDate(payload.generated_at)} · ${users.length} users · ${activeTokens} active tokens · ${totalFetches} total fetches recorded`;
+        const enabledUsers = users.filter((u) => !u.disabled_at).length;
+        summary.textContent = `Generated ${formatDate(payload.generated_at)} · ${enabledUsers} enabled users · ${users.length - enabledUsers} disabled users · ${activeTokens} active tokens · ${totalFetches} total fetches recorded`;
         cards.innerHTML = [
-          `<article class="card"><div class="meta">Token holders</div><strong>${users.length}</strong><div class="meta">Email-issued personal tokens</div></article>`,
+          `<article class="card"><div class="meta">Enabled users</div><strong>${enabledUsers}</strong><div class="meta">${users.length - enabledUsers} disabled</div></article>`,
           `<article class="card"><div class="meta">Active tokens</div><strong>${activeTokens}</strong><div class="meta">Latest token still valid</div></article>`,
           `<article class="card"><div class="meta">Total fetches</div><strong>${totalFetches}</strong><div class="meta">Lifetime auth pool fetches</div></article>`,
           `<article class="card"><div class="meta">Pool spend · last ${spendWindowDays}d</div><strong>${formatUsd(teamSpend)}</strong><div class="meta wrap">${fairShareSummary()}</div></article>`,
           `<article class="card"><div class="meta">Most recent fetch</div><strong>${formatRelative(log[0]?.fetched_at)}</strong><div class="meta wrap">${escapeHtml(log[0]?.requester_email || "—")}</div></article>`,
         ].join("");
 
-        usersPager.setRows(users);
+        allUsers = users;
+        renderUsers();
         fetchLogMeta.textContent = `Latest ${log.length} fetch event${log.length === 1 ? "" : "s"} · newest first`;
         logPager.setRows(log);
       }
@@ -745,6 +751,16 @@
 
       const usersPager = createPager({ barId: "users-pagination", tbody: usersRows, emptyEl: usersEmpty, renderRow: userRow });
       const logPager = createPager({ barId: "log-pagination", tbody: logRows, emptyEl: logEmpty, renderRow: logRow });
+      function renderUsers() {
+        usersPager.setRows(showDisabled ? allUsers : allUsers.filter((u) => !u.disabled_at));
+      }
+      const toggleDisabled = document.getElementById("toggle-disabled");
+      toggleDisabled.addEventListener("click", () => {
+        showDisabled = !showDisabled;
+        toggleDisabled.textContent = showDisabled ? "Hide disabled users" : "Show disabled users";
+        toggleDisabled.setAttribute("aria-pressed", String(showDisabled));
+        renderUsers();
+      });
 
       currentToken = getStoredToken();
       tokenInput.value = currentToken;
