@@ -488,6 +488,9 @@ current machine-to-account assignment, including a machine whose most recent req
 same account or found no better replacement; those are still evidence that it is using that account.
 It does not derive the column from the bounded `fetch_log` audit preview, which can omit older active
 assignments and does not represent current ownership after a non-serve request.
+Assignments belonging to a disabled Hub user are excluded from this current-use display; the
+historical fetch log is retained. Disabling or re-enabling a user advances the dashboard revision,
+so open dashboards reload the changed assignment list.
 
 The browser keys in-flight full-status requests by the exact session token and a request generation. Pasting or clearing a token invalidates older generations, so a delayed response from the previous session cannot clear or overwrite the current session. Revision responses also recheck tab visibility immediately before requesting full status.
 

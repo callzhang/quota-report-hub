@@ -53,6 +53,17 @@ const adminToken = (await db.issueApiToken("helper@stardust.ai")).token;
 const leaverToken = (await db.issueApiToken("leaver@stardust.ai")).token;
 const memberToken = (await db.issueApiToken("member@stardust.ai")).token;
 
+test("disabled users disappear from current dashboard assignments and return on re-enable", async () => {
+  await db.recordAuthPoolFetch({ requesterEmail: "leaver@stardust.ai", requesterId: "device-leaver", source: "codex", servedEntry: { account_id: "shared@example.com" }, reason: "served" });
+  assert.ok((await db.authPoolActiveRequesterAssignments()).some((row) => row.requester_id === "device-leaver"));
+  const before = await db.dashboardRevision();
+  await db.setAuthUserDisabled({ email: "leaver@stardust.ai", disabled: true, by: "helper@stardust.ai" });
+  assert.ok((await db.dashboardRevision()).revision > before.revision);
+  assert.ok(!(await db.authPoolActiveRequesterAssignments()).some((row) => row.requester_id === "device-leaver"));
+  await db.setAuthUserDisabled({ email: "leaver@stardust.ai", disabled: false, by: "helper@stardust.ai" });
+  assert.ok((await db.authPoolActiveRequesterAssignments()).some((row) => row.requester_id === "device-leaver"));
+});
+
 test("a disabled person's existing tokens stop authenticating, and re-enabling restores them", async () => {
   assert.equal((await db.authenticateApiToken(leaverToken))?.email, "leaver@stardust.ai");
 
