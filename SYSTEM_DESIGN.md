@@ -493,7 +493,8 @@ assignments, not evidence of current Hub access. The historical fetch log is ret
 re-enabling a user advances the dashboard revision, so open dashboards reload the changed standing.
 The column puts enabled users first (three shown before an expandable remainder) and groups disabled
 users behind a labelled count; each expanded disabled record retains its status and full address.
-An open group remains open across dashboard refreshes.
+Long disabled-user lists scroll within a bounded, keyboard-focusable region rather than extending the
+whole account row. An open group remains open across dashboard refreshes.
 
 The browser keys in-flight full-status requests by the exact session token and a request generation. Pasting or clearing a token invalidates older generations, so a delayed response from the previous session cannot clear or overwrite the current session. Revision responses also recheck tab visibility immediately before requesting full status.
 
