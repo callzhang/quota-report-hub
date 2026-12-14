@@ -31,6 +31,13 @@ test("normalizeEmail trims and lowercases", () => {
 test("companyEmailAllowed only permits company domain", () => {
   assert.equal(companyEmailAllowed("derek@stardust.ai"), true);
   assert.equal(companyEmailAllowed("derek@gmail.com"), false);
+  assert.equal(companyEmailAllowed("external@example.com,nobody@stardust.ai"), false);
+  assert.equal(companyEmailAllowed("external@example.com, nobody@stardust.ai"), false);
+  assert.equal(companyEmailAllowed("nobody@stardust.ai\nother@stardust.ai"), false);
+  assert.equal(companyEmailAllowed("<nobody@stardust.ai>"), false);
+  assert.equal(companyEmailAllowed("@stardust.ai"), false);
+  assert.equal(companyEmailAllowed("a..b@stardust.ai"), false);
+  assert.equal(companyEmailAllowed("first.last+tag@stardust.ai"), true);
 });
 
 test("companyEmailAllowed respects AUTH_ALLOWED_EMAIL_DOMAIN override", () => {
