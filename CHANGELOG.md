@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-15
+
+### Fixed
+- The Hub now requests a serialized probe workflow when cloud evidence goes stale, so quota-only
+  clients do not depend solely on GitHub's delayed scheduled runs (SYSTEM_DESIGN.md §21).
+
 ## 2026-12-14
 
 ### Fixed

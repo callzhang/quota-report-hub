@@ -494,8 +494,24 @@ test("quota-only client reports reuse a fresh worker inference verdict for the s
   const { processAuthPoolEntry } = await loadWorkerModule();
   const entry = { source: "codex", account_id: "test", digest: "digest" };
   const report = { report_origin: "client", status: "ok", usage_summary: { probe_kind: "quota_only", availability_evidence: { status: "ok", reported_at: "2026-12-14T00:00:00Z", auth_digest: entry.digest } } };
-  const result = await processAuthPoolEntry(entry, { authPoolQuotaLatestForEntryImpl: async () => report, nowImpl: () => new Date("2026-12-14T00:30:00Z") });
+  const result = await processAuthPoolEntry(entry, { authPoolQuotaLatestForEntryImpl: async () => report, nowImpl: () => new Date("2026-12-14T00:15:00Z") });
   assert.equal(result.skipped_cloud_probe, true);
+});
+
+test("worker refreshes quota-only inference before the one-hour selection deadline", async () => {
+  const { processAuthPoolEntry } = await loadWorkerModule();
+  let probed = false;
+  const entry = { source: "codex", account_id: "test", digest: "digest" };
+  const report = { report_origin: "client", status: "ok", usage_summary: { probe_kind: "quota_only", availability_evidence: { status: "ok", reported_at: "2026-12-14T00:00:00Z", auth_digest: entry.digest } } };
+  await processAuthPoolEntry(entry, {
+    authPoolQuotaLatestForEntryImpl: async () => report,
+    decryptAuthJsonImpl: () => '{"tokens":{}}',
+    recordTokenFingerprintImpl: async () => {},
+    probeCodexAuthJsonImpl: () => { probed = true; return { source: "codex", account_id: "test", status: "ok", windows: {} }; },
+    upsertAuthPoolQuotaImpl: async () => {},
+    nowImpl: () => new Date("2026-12-14T00:25:00Z"),
+  });
+  assert.equal(probed, true);
 });
 
 test("successful worker inference is bound to the exact pooled credential tested", async () => {
