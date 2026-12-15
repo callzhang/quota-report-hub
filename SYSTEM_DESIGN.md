@@ -2003,6 +2003,12 @@ For the 12 active Codex entries measured on 2026-12-15, this can mean up to 288 
 in that scenario before skips and failures. These are simulation bounds, not observed production
 rates, and the successful-run assumptions are necessary for the zero-minute result.
 
+Before enabling the flag at 2026-12-15 21:47 UTC, a read-only replay over the 12 active Codex pool
+entries projected 10 eligible under the existing selection rules and 7 if each entry received a
+quota-only report: three timeout reports would be withheld, and none newly promoted. This is a
+scenario, not a claim that all reporters immediately changed or that the three accounts were
+permanently unavailable.
+
 On the single always-on Fly machine, a five-minute check, 25-minute snapshot threshold and a
 12-account pass bounded by 120 seconds per Codex account can normally complete inside the
 one-hour evidence window. This is not a guarantee: a GitHub outage, queued runner, longer pass or
