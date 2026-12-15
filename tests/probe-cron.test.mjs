@@ -145,6 +145,7 @@ test("dispatchProbeWorkflow calls GitHub workflow dispatch API", async () => {
   assert.equal(calls.length, 1);
   assert.equal(calls[0].url, "https://api.github.com/repos/owner/repo/actions/workflows/probe.yml/dispatches");
   assert.equal(calls[0].options.method, "POST");
+  assert.ok(calls[0].options.signal instanceof AbortSignal);
   assert.equal(calls[0].options.headers.Authorization, "Bearer github-token");
   assert.equal(calls[0].options.body, JSON.stringify({ ref: "main" }));
 });
@@ -163,4 +164,75 @@ test("dispatchProbeWorkflow returns configuration error without a token", async 
     status: 500,
     error: "github_workflow_dispatch_token_missing",
   });
+});
+
+test("watchdog detects an existing queued or active concurrency-group member", async () => {
+  const { probeWorkflowGroupActive } = await loadProbeCronModule();
+  const calls = [];
+  const state = await probeWorkflowGroupActive({
+    env: { GITHUB_WORKFLOW_DISPATCH_TOKEN: "synthetic", GITHUB_WORKFLOW_DISPATCH_REPO: "owner/repo" },
+    fetchImpl: async (url) => {
+      calls.push(url);
+      return { status: 200, json: async () => calls.length === 1
+        ? { total_count: 1, concurrency_groups: [{ group_name: "probe-auth-pool" }] }
+        : { group_members: [{ status: "pending" }] } };
+    },
+  });
+  assert.deepEqual(state, { ok: true, active: true });
+  assert.equal(calls.length, 2);
+});
+
+test("watchdog establishes no active group from a complete authenticated group listing", async () => {
+  const { probeWorkflowGroupActive } = await loadProbeCronModule();
+  const state = await probeWorkflowGroupActive({
+    env: { GITHUB_WORKFLOW_DISPATCH_TOKEN: "synthetic", GITHUB_WORKFLOW_DISPATCH_REPO: "owner/repo" },
+    fetchImpl: async () => ({ status: 200, json: async () => ({ total_count: 0, concurrency_groups: [] }) }),
+  });
+  assert.deepEqual(state, { ok: true, active: false });
+});
+
+test("watchdog does not infer an empty queue from a denied or malformed GitHub response", async () => {
+  const { probeWorkflowGroupActive } = await loadProbeCronModule();
+  for (const response of [{ status: 403 }, { status: 200, json: async () => ({}) }]) {
+    const state = await probeWorkflowGroupActive({
+      env: { GITHUB_WORKFLOW_DISPATCH_TOKEN: "synthetic", GITHUB_WORKFLOW_DISPATCH_REPO: "owner/repo" },
+      fetchImpl: async () => response,
+    });
+    assert.equal(state.ok, false);
+  }
+});
+
+test("a disappeared concurrency group during inspection fails closed until the next check", async () => {
+  const { probeWorkflowGroupActive } = await loadProbeCronModule();
+  let calls = 0;
+  const state = await probeWorkflowGroupActive({
+    env: { GITHUB_WORKFLOW_DISPATCH_TOKEN: "synthetic", GITHUB_WORKFLOW_DISPATCH_REPO: "owner/repo" },
+    fetchImpl: async () => {
+      calls++;
+      return calls === 1
+        ? { status: 200, json: async () => ({ total_count: 1, concurrency_groups: [{ group_name: "probe-auth-pool" }] }) }
+        : { status: 404 };
+    },
+  });
+  assert.equal(state.ok, false);
+  assert.equal(calls, 2);
+});
+
+test("watchdog follows group-list pagination before deciding the queue is empty", async () => {
+  const { probeWorkflowGroupActive } = await loadProbeCronModule();
+  let calls = 0;
+  const state = await probeWorkflowGroupActive({
+    env: { GITHUB_WORKFLOW_DISPATCH_TOKEN: "synthetic", GITHUB_WORKFLOW_DISPATCH_REPO: "owner/repo" },
+    fetchImpl: async () => {
+      calls++;
+      const body = calls === 1
+        ? { total_count: 101, concurrency_groups: Array.from({ length: 100 }, (_, i) => ({ group_name: `other-${i}` })) }
+        : calls === 2
+          ? { total_count: 101, concurrency_groups: [{ group_name: "probe-auth-pool" }] }
+          : { group_members: [{ status: "in_progress" }] };
+      return { status: 200, json: async () => body };
+    },
+  });
+  assert.equal(state.active, true);
+  assert.equal(calls, 3);
 });

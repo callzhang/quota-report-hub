@@ -13,11 +13,13 @@ import issueToken from "./api/auth/issue-token.js";
 import quota from "./api/auth/quota.js";
 import upload from "./api/auth/upload.js";
 import invalidatedAuthNotifications from "./api/cron/invalidated-auth-notifications.js";
-import probeAuthPool from "./api/cron/probe-auth-pool.js";
+import probeAuthPool, { dispatchProbeWorkflow, probeWorkflowGroupActive } from "./api/cron/probe-auth-pool.js";
 import status from "./api/status.js";
 import statusRevision from "./api/status-revision.js";
 import users from "./api/users.js";
 import { sendServiceUnavailable } from "./lib/api-auth.js";
+import { dbConfigured, getFeatureFlag, poolHealthSnapshots } from "./lib/db.js";
+import { startProbeWatchdog } from "./lib/probe-watchdog.js";
 import {
   quotaHistoryHandlerImpl,
   tokenUsageHandlerImpl,
@@ -105,5 +107,16 @@ export function createHubServer(routes = API_ROUTES) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const port = Number(process.env.PORT || 8080);
-  createHubServer().listen(port, "0.0.0.0", () => console.log(`hub listening on ${port}`));
+  createHubServer().listen(port, "0.0.0.0", () => {
+    console.log(`hub listening on ${port}`);
+    if (dbConfigured()) {
+      startProbeWatchdog({
+        now: () => new Date(),
+        enabled: () => getFeatureFlag("codex_quota_only_ingest", false),
+        snapshots: () => poolHealthSnapshots({ limit: 1 }),
+        workflowActive: () => probeWorkflowGroupActive(),
+        dispatch: () => dispatchProbeWorkflow(),
+      });
+    }
+  });
 }

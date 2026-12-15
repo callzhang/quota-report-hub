@@ -38,6 +38,7 @@
 | [18](#18-upload-exclusions-accounts-that-never-leave-the-machine) | Upload exclusions — accounts that never leave the machine |
 | [19](#19-disabled-users) | Disabled users — off-boarding a member |
 | [20](#20-owner-only-accounts) | Owner-only accounts — encrypted custody and owner recovery |
+| [21](#21-probe-watchdog) | Probe watchdog — keep inference evidence fresh |
 
 ---
 
@@ -154,7 +155,7 @@ Each step is wrapped so one failure doesn't abort the cycle (`:305-318`). Order:
 
 ### 3.3 Reading/writing local auth (`quota_reporters.py`)
 - **Codex local quota** (`codex_quota_read.py`): the guard reads `~/.codex/auth.json` and requests the provider's `GET /backend-api/wham/usage` with the access token and account id. This is the same provider endpoint the Codex app-server uses, but is an undocumented interface: schema changes fail closed to a probe error. A 20-second timeout, no redirects, bounded response and sanitized errors protect the cycle and credential. The response account id must match, each window must have a supported duration and valid percentage, with either a future reset or an unstarted 0%-used window without a reset. A weekly window is required locally; the existing hub ingest gate still requires a weekly reset to publish it. A 401 is an access-token rejection, not proof that the pool's refresh token is dead: the local guard requests another account without reporting hard invalidation. If no alternative exists, it keeps reporting the error; a same-account refresh is not assumed to fix a token whose expiry still appears distant. A changed local token after the request invalidates the reading.
-- **Quota is not inference evidence.** Local reports carry `usage_summary.probe_kind=quota_only`; their fresh windows cannot clear a worker's error or establish that the pooled credential can run inference. The worker records whether its `codex exec` actually exited successfully and, only then, binds that evidence to the SHA-256 digest already stored for the exact pooled auth blob. Selection requires matching digest and evidence younger than one hour; missing, unsuccessful, stale or mismatched evidence waits for the worker. The dashboard uses the same test. A quota-only reading cannot suppress a needed worker probe; a fresh successful worker result allows the normal one-hour skip. The access-token fingerprint remains ingest-only (§6.2); the stored blob digest already exists on the pool entry.
+- **Quota is not inference evidence.** Local reports carry `usage_summary.probe_kind=quota_only`; their fresh windows cannot clear a worker's error or establish that the pooled credential can run inference. The worker records whether its `codex exec` actually exited successfully and, only then, binds that evidence to the SHA-256 digest already stored for the exact pooled auth blob. Selection requires matching digest and evidence younger than one hour; missing, unsuccessful, stale or mismatched evidence waits for the worker. The dashboard uses the same test. A quota-only reading cannot suppress a needed worker probe; the worker re-probes after 20 minutes so the watchdog's 25-minute cadence renews evidence before the selection deadline. The access-token fingerprint remains ingest-only (§6.2); the stored blob digest already exists on the pool entry.
 - **Phased release.** The Hub accepts `quota_only` reports only after `2026-12-15T05:30:00Z` and while `codex_quota_only_ingest` is enabled. The same flag gates the new worker-result selection rule; turning it off stops ingest and withholds already-stored quota-only rows until a worker replaces them. Deploy the Hub first, allow at least one 15-minute client cycle, then enable the flag after the phase time (§17.3). Legacy clients and cloud worker reports remain accepted throughout. On 2026-12-15 the production pool had 24 Codex quota rows, 15 most recently reported by clients: switching them all to quota-only without separate evidence could otherwise suppress the serial worker or lend unavailable accounts. Fixed comparison: `scripts/eval_quota_only_policy.mjs` gives baseline 8/8 eligible and candidate 2/8 eligible on the same eight synthetic cases; the six withheld cases lack a current completed inference on the exact pooled blob. This is a conservative selection change, not an estimate of live account availability.
 - **Codex cloud inference** (`probe_codex`): the worker still runs `codex exec` in a temporary isolated `CODEX_HOME` with an environment blocklist. Its stdin is closed and its 120-second cap prevents the worker from hanging indefinitely. Probe homes older than twice that cap are swept on a later run because a terminated guard or worker cannot run cleanup. The worker's separate inference result must not be inferred from the mere presence of quota windows (§7.3).
 - **Claude**: the desktop app's bundled Claude Code stores its OAuth credential in the desktop's encrypted `oauth:tokenCacheV2` (`~/Library/Application Support/Claude/config.json`, key in the `"Claude Safe Storage"` keychain item); the standalone CLI uses the direct `"Claude Code-credentials"` keychain item; non-darwin uses `~/.claude/.credentials.json`. **These are separate stores belonging to separate installations, and a Mac routinely has both.** `read_claude_oauth_credentials` therefore ranks the stores by content rather than by order (`claude_credential_rank`): a real — non-placeholder, non-empty — refresh token first, then the later access-token expiry, with a stable sort keeping the old tokenCache → keychain → file precedence among equals. The same real-token-first rule applies inside each encrypted token cache: a cache can contain several grants, and a high-scoring client/scope entry carrying the hub's placeholder must not shadow a lower-scoring entry that still holds the only rotatable token. Ranking by order alone let the desktop store win every read on 2026-09-12 while it held a credential the guard had itself stripped to access-token-only the day before; four consecutive `claude auth logout && claude auth login` runs in the terminal wrote the *other* store and were invisible here, so no working refresh token reached the pool and the account ended up with none anywhere ([§5.2](#52-single-entry-per-account) covers what the pool then did with the uploads). A real refresh token is the right tiebreak because it is the only thing that can mint further access tokens, and its presence is proof the record came from an actual login rather than from a hub serve or this guard's own strip. Writes go back to the same source when possible. When the desktop's token cache has no qualifying entry, the install and per-cycle AT-only seed can create one from `/api/oauth/profile` and set `lastKnownAccountUuid`. This makes the OAuth credential readable; it does not establish the independent Desktop web session or prove the App left its login screen (live verification and key shape in [AUTH_TOKENS §2](AUTH_TOKENS.md#2-claude-auth)). Claude account id = `claude-<email-lowercased>` — **this is where the `claude-` prefix originates** (the server derive takes `account_id` as-is).
@@ -461,10 +462,12 @@ Only the auth JSON (the actual tokens) is encrypted. Plaintext in the DB: `email
 | `/api/cron/token-usage-retention` | GET/POST | **`CRON_SECRET`** | Daily compaction of 15-minute detail into `token_usage_daily` |
 | `/api/users` | GET/POST | Bearer (POST: admin) | Users + fetch-log audit; POST disables/enables a user ([§19](#19-disabled-users)) |
 
-Cron jobs are not run by the server: `.github/workflows/daily-crons.yml` calls the invalidated-auth
+Daily jobs are not run by the server: `.github/workflows/daily-crons.yml` calls the invalidated-auth
 notifications at `0 17 * * *` UTC and token-usage retention at `30 18 * * *` UTC with `CRON_SECRET`.
 The *probe* worker has its own workflow; `/api/cron/probe-auth-pool` remains available for manual or
 external stale-snapshot dispatch when called with `CRON_SECRET`.
+The server also runs a flag-gated probe watchdog (§21), because the GitHub schedule alone does not
+keep the inference evidence required by quota-only clients current.
 
 ### 6.1 fetch-best (the borrow path)
 
@@ -775,7 +778,9 @@ The guard runs the same check locally (`probe_claude_inference_access`, [§3.3](
 
 Code: `scripts/probe_auth_pool_worker.mjs`, spawning `scripts/probe_{codex,claude}_auth_blob.py`. Runs on GitHub Actions cron `7 * * * *`, manual dispatch (`.github/workflows/probe-auth-pool.yml`), and the stale-snapshot dispatch endpoint (`/api/cron/probe-auth-pool`). The scheduled workflow installs node 24, the Codex CLI, the Claude CLI, and `pexpect` once, then runs eight probe cycles in the same runner with `PROBE_INTERVAL_SECONDS=1200`.
 
-> The GitHub schedule is **best-effort**: high-frequency cron events can be delayed or skipped, so the production schedule uses one hourly runner and performs the probe loop inside that runner long enough to cover observed 2-3 hour gaps. Manual `workflow_dispatch` defaults to one cycle so a human-triggered repair does not wait for the full scheduled loop.
+> The GitHub schedule is **best-effort**: high-frequency cron events can be delayed or skipped. A
+> server-side watchdog (§21) dispatches the same workflow when snapshots go stale. Manual or
+> watchdog `workflow_dispatch` defaults to one cycle so it does not wait for the scheduled loop.
 
 ### 7.1 Run loop (`main`)
 1. `authPoolEntries()` → `dedupeEntriesByAccount(allEntries)` → `{canonical, stale}`. Canonical = freshest `uploaded_at` per `(source, account_id)`; rest are stale.
@@ -788,7 +793,7 @@ Code: `scripts/probe_auth_pool_worker.mjs`, spawning `scripts/probe_{codex,claud
 ### 7.2 Per-entry processing (`processAuthPoolEntry`)
 Each cycle decides, **per entry and independently**, whether to probe and whether to refresh:
 
-- **Probe selectivity** (`probeSkipReason`): skip the cloud probe when the client already reported fresh quota (`fresh_client_quota_report`) **or** a client re-uploaded within `PROBE_STALE_MS = 1 h` (`recently_updated`) — *unless* there's no prior report (a brand-new entry is always probed for a baseline). For `quota_only` reports this requires a completed worker inference from the past hour bound to the exact current pooled credential digest; a fresh quota reading or upload alone cannot suppress the inference check. Skipping avoids aging a fresh token and cuts load.
+- **Probe selectivity** (`probeSkipReason`): skip the cloud probe when the client already reported fresh quota (`fresh_client_quota_report`) **or** a client re-uploaded within `PROBE_STALE_MS = 1 h` (`recently_updated`) — *unless* there's no prior report (a brand-new entry is always probed for a baseline). For `quota_only` reports this requires a completed worker inference from the past 20 minutes bound to the exact current pooled credential digest; a fresh quota reading or upload alone cannot suppress the inference check. The shorter refresh interval is deliberately inside the one-hour selection window. Skipping avoids aging a fresh token and cuts load.
 - **Refresh selectivity** (`refreshEntryIfNeeded`, when `disabled_refresh_token` ON): compute `accessTokenMsUntilExpiry(authJson, source)`; refresh only if within `REFRESH_THRESHOLD_MS = 1 h` (T-1h) of expiry — **unified for claude and codex**. Refreshed tokens are written back to the pool, and the *probe sees the fresh AT*.
 - **Probe** the (possibly refreshed) blob via the source-specific Python probe.
 - **Auth-invalid backstop**: if a probe reports a hard auth error in `disabled_refresh_token` mode but the worker skipped proactive refresh because the saved AT expiry looked far away, the worker force-refreshes the cloud RT once and probes again. Only a provider 400/401 from that forced refresh is treated as confirmed `refresh_token_rejected`; a successful forced refresh clears the stale AT failure.
@@ -1962,4 +1967,47 @@ intact. If the account has no usable credential or enough quota yet, the normal 
 to the installed account. The client only installs an account in its own advertised list. Older
 clients ignore the list and continue their existing cycles, while the Hub enforces the restriction
 on every credential response.
+
+## 21. Probe watchdog
+
+Quota-only clients rely on a completed cloud inference for the exact pooled credential, less than
+one hour old (§3.3). GitHub scheduled workflows alone do not provide that cadence: measured on
+2026-12-15 across 96 completed scheduled starts over 36 days, the gap between starts had median
+8.2 h, p90 14.2 h and maximum 26.5 h. Enabling the one-hour selection guard without another trigger
+would regularly withhold the shared pool for hours, so the Hub's always-on process starts
+`lib/probe-watchdog.js` only after listening. The existing `codex_quota_only_ingest` live flag and
+phase date gate it; when disabled, it dispatches nothing.
+
+Every five minutes it reads the latest pool-health snapshot. A snapshot under 25 minutes old needs
+no action. An absent or stale snapshot leads to an authenticated GitHub concurrency-group check;
+only a complete, successfully read group listing and an empty `probe-auth-pool` group permit a
+dispatch of the existing one-cycle workflow. An observed running or queued job prevents a dispatch.
+The read and dispatch are not atomic: a schedule may enter the group in between, and GitHub can
+replace a pending run in that race. Its `cancel-in-progress: false` setting still keeps an active
+refresh job running and prevents two refreshers. Group-list failures, a disappearing group, invalid snapshot timestamps and GitHub errors
+fail closed and are logged without credentials. An in-process single-flight guard and a 25-minute
+post-dispatch cooldown cover overlapping ticks and eventual consistency. GitHub's existing
+`cancel-in-progress: false` concurrency group remains the single-refresher control; no new
+refresher or direct token rotation is introduced.
+
+The worker renews quota-only inference evidence at 20 minutes, ahead of the one-hour selection
+deadline. Without that shorter worker skip, watchdog passes at roughly 25 and 50 minutes would
+both skip a still-young reading and the next pass could arrive after 75 minutes, withholding the
+account for part of every hour. This increases inference probes when active reporters use the new
+path: at most roughly one per account per watchdog dispatch, rather than assuming GitHub's
+scheduled runs actually arrive. Monitor pool usage and worker duration alongside availability.
+On the fixed `scripts/eval_probe_watchdog.mjs` scenario (14 hours without a scheduled start,
+successful eight-minute passes and immediate queueing), the one-hour guard would otherwise withhold
+evidence for 780 minutes; the watchdog withholds it for zero minutes and dispatches 24 workflows.
+For the 12 active Codex entries measured on 2026-12-15, this can mean up to 288 inference attempts
+in that scenario before skips and failures. These are simulation bounds, not observed production
+rates, and the successful-run assumptions are necessary for the zero-minute result.
+
+On the single always-on Fly machine, a five-minute check, 25-minute snapshot threshold and a
+12-account pass bounded by 120 seconds per Codex account can normally complete inside the
+one-hour evidence window. This is not a guarantee: a GitHub outage, queued runner, longer pass or
+Hub outage may still make evidence expire and accounts temporarily unavailable. The watchdog
+does not manufacture healthy evidence or bypass the selection guard. A failed GitHub dispatch
+is retried on a later tick; once a dispatch is accepted the watchdog waits for a snapshot rather
+than treating acceptance as a successful probe.
 

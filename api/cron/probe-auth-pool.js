@@ -44,6 +44,38 @@ function githubDispatchConfig(env) {
   };
 }
 
+export async function probeWorkflowGroupActive({ fetchImpl = fetch, env = process.env } = {}) {
+  const config = githubDispatchConfig(env);
+  if (!config.token) return { ok: false };
+  const headers = {
+    Accept: "application/vnd.github+json",
+    Authorization: `Bearer ${config.token}`,
+    "User-Agent": "quota-report-hub-watchdog",
+    "X-GitHub-Api-Version": "2022-11-28",
+  };
+  const base = `https://api.github.com/repos/${config.repo}/actions/concurrency_groups`;
+  let page = 1;
+  let seen = 0;
+  while (page <= 10) {
+    const response = await fetchImpl(`${base}?per_page=100&page=${page}`, { headers, signal: AbortSignal.timeout(10000) });
+    if (response.status !== 200) return { ok: false };
+    const listing = await response.json();
+    if (!Number.isInteger(listing?.total_count) || !Array.isArray(listing?.concurrency_groups)) return { ok: false };
+    if (listing.concurrency_groups.some((group) => group?.group_name === "probe-auth-pool")) {
+      const detail = await fetchImpl(`${base}/probe-auth-pool`, { headers, signal: AbortSignal.timeout(10000) });
+      if (detail.status !== 200) return { ok: false };
+      const group = await detail.json();
+      if (!Array.isArray(group?.group_members)) return { ok: false };
+      return { ok: true, active: group.group_members.some((member) => member?.status !== "completed") };
+    }
+    seen += listing.concurrency_groups.length;
+    if (seen >= listing.total_count) return { ok: true, active: false };
+    if (!listing.concurrency_groups.length) return { ok: false };
+    page++;
+  }
+  return { ok: false };
+}
+
 export async function dispatchProbeWorkflow({
   fetchImpl = fetch,
   env = process.env,
@@ -65,6 +97,7 @@ export async function dispatchProbeWorkflow({
         "X-GitHub-Api-Version": "2022-11-28",
       },
       body: JSON.stringify({ ref: config.ref }),
+      signal: AbortSignal.timeout(15000),
     }
   );
 

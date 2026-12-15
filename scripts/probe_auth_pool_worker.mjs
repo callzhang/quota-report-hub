@@ -392,7 +392,9 @@ function entryRecentlyUpdated(entry, now = new Date()) {
 // cannot report quota right after a re-login (empty statusline snapshot / usage backoff).
 function probeSkipReason(entry, previousReport, now = new Date()) {
   if (previousReport?.usage_summary?.probe_kind === "quota_only") {
-    return hasFreshQuotaOnlyAvailability(previousReport, entry, now) ? "fresh_client_quota_report" : null;
+    // Refresh before the one-hour selection deadline. Waiting for the exact expiry made a
+    // 25-minute watchdog cadence miss the deadline on every third pass.
+    return hasFreshQuotaOnlyAvailability(previousReport, entry, now, 20 * 60 * 1000) ? "fresh_client_quota_report" : null;
   }
   if (shouldSkipFreshClientQuotaReport(entry, previousReport, now)) {
     return "fresh_client_quota_report";
