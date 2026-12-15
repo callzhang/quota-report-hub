@@ -4,7 +4,7 @@ import { addAdmin, adminRole, allFeatureFlags, dbConfigured, listAdmins, removeA
 import { readJsonBody } from "../../lib/http.js";
 
 // Flags an admin is allowed to flip at runtime.
-const ALLOWED_FLAGS = new Set(["disabled_refresh_token", "require_contribution"]);
+const ALLOWED_FLAGS = new Set(["disabled_refresh_token", "require_contribution", "codex_quota_only_ingest"]);
 
 function json(res, statusCode, payload) {
   res.statusCode = statusCode;

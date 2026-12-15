@@ -1165,7 +1165,7 @@ def probe_codex(auth_path: Path, *, capture_refreshed_auth: bool = False, codex_
         "plan_name": human_plan_name(rate_limits.get("plan_type")) or metadata["plan_name"],
         "status": "ok",
         "windows": windows,
-        "usage_summary": {"meter": meter},
+        "usage_summary": {"meter": meter, "inference_succeeded": result.returncode == 0},
     }
     if refresh_capture is not None:
         payload["refresh_capture"] = refresh_capture

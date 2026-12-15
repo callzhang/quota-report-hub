@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 
 async function loadWorkerModule() {
   const previousUrl = process.env.TURSO_DATABASE_URL;
@@ -471,6 +472,45 @@ test("processAuthPoolEntry skips cloud probe after fresh client quota report for
   assert.equal(quotaWritten, false);
   assert.equal(result.skipped_cloud_probe, true);
   assert.equal(result.skip_reason, "fresh_client_quota_report");
+});
+
+test("quota-only client reports do not suppress an overdue inference probe", async () => {
+  const { processAuthPoolEntry } = await loadWorkerModule();
+  let probed = false;
+  const entry = { source: "codex", account_id: "test", auth_last_refresh: "2026-12-13T23:00:00Z", digest: "digest", uploaded_at: "2026-12-14T00:59:00Z" };
+  const report = { source: "codex", account_id: "test", auth_last_refresh: entry.auth_last_refresh, reported_at: "2026-12-14T00:59:00Z", report_origin: "client", status: "ok", usage_summary: { probe_kind: "quota_only", availability_evidence: { status: "ok", reported_at: "2026-12-14T00:00:00Z", auth_digest: entry.digest } } };
+  await processAuthPoolEntry(entry, {
+    authPoolQuotaLatestForEntryImpl: async () => report,
+    decryptAuthJsonImpl: () => '{"tokens":{}}',
+    recordTokenFingerprintImpl: async () => {},
+    probeCodexAuthJsonImpl: () => { probed = true; return { source: "codex", account_id: "test", status: "ok", windows: {} }; },
+    upsertAuthPoolQuotaImpl: async () => {},
+    nowImpl: () => new Date("2026-12-14T01:01:00Z"),
+  });
+  assert.equal(probed, true);
+});
+
+test("quota-only client reports reuse a fresh worker inference verdict for the same generation", async () => {
+  const { processAuthPoolEntry } = await loadWorkerModule();
+  const entry = { source: "codex", account_id: "test", digest: "digest" };
+  const report = { report_origin: "client", status: "ok", usage_summary: { probe_kind: "quota_only", availability_evidence: { status: "ok", reported_at: "2026-12-14T00:00:00Z", auth_digest: entry.digest } } };
+  const result = await processAuthPoolEntry(entry, { authPoolQuotaLatestForEntryImpl: async () => report, nowImpl: () => new Date("2026-12-14T00:30:00Z") });
+  assert.equal(result.skipped_cloud_probe, true);
+});
+
+test("successful worker inference is bound to the exact pooled credential tested", async () => {
+  const { processAuthPoolEntry } = await loadWorkerModule();
+  const auth = '{"tokens":{"account_id":"test","access_token":"synthetic","refresh_token":"synthetic-refresh"}}';
+  let saved;
+  await processAuthPoolEntry({ source: "codex", account_id: "test" }, {
+    authPoolQuotaLatestForEntryImpl: async () => null,
+    decryptAuthJsonImpl: () => auth,
+    recordTokenFingerprintImpl: async () => {},
+    probeCodexAuthJsonImpl: () => ({ source: "codex", account_id: "test", status: "ok", windows: {}, usage_summary: { inference_succeeded: true } }),
+    upsertAuthPoolQuotaImpl: async (report) => { saved = report; },
+  });
+  assert.equal(saved.usage_summary.inference_auth_digest, createHash("sha256").update(auth).digest("hex"));
+  assert.equal(JSON.stringify(saved).includes("synthetic-refresh"), false);
 });
 
 test("processAuthPoolEntry probes when fresh client quota belongs to older auth refresh", async () => {

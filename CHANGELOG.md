@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-14
+
+### Fixed
+- Codex quota reads no longer wait for a model inference that can time out during capacity errors.
+  Hub selection keeps quota-only readings separate from a completed cloud inference, bound to the
+  current pooled credential; activation is phased and has a live switch (SYSTEM_DESIGN.md §3.3).
+
 ## 2026-12-10
 
 ### Removed

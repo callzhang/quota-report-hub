@@ -67,7 +67,7 @@ The hub and local guard remain source-aware:
 
 For Codex app-server handoffs, a full-RT upload is stored as pending and is never verified by a Hub-side refresh. If the local account or auth generation changes, the previous account's handoff is completed without stopping the app-server because the app-server has moved to the new RT/AT generation; the new account remains pending. Otherwise, maintenance requires a fresh explicit idle snapshot: the guard prefers the official managed-daemon restart, and only when Desktop owns an unmanaged server does it send `SIGTERM` to exact current-user/current-home listener PIDs and confirm they exited.
 
-For Codex quota reporting, a complete `1week` window is sufficient. The retired Codex `5H` window is not required for a stable local snapshot to be sent to the hub.
+The local Codex guard reads quota without starting a model turn. A complete `1week` window is required; a `5H` window is used when present. The hub keeps quota readings separate from the cloud worker's inference-availability evidence (`SYSTEM_DESIGN.md` §3.3).
 
 When the current auth is first uploaded or changes after a provider refresh, the upload includes the same freshly probed quota used by the guard. This prevents the auth verification event from replacing a fresh dashboard reading with a preserved stale snapshot.
 

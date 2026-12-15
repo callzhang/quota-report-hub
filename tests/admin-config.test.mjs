@@ -90,6 +90,10 @@ test("owner alone may change the admin list; admins may still flip flags", async
   assert.equal(flagFlip.status, 200);
   assert.equal(flagFlip.payload.flags.require_contribution, true);
   await db.setFeatureFlag("require_contribution", false, "test");
+  const enabled = await call(adminToken, "POST", { codex_quota_only_ingest: true });
+  assert.equal(enabled.payload.flags.codex_quota_only_ingest, true);
+  const disabled = await call(adminToken, "POST", { codex_quota_only_ingest: false });
+  assert.equal(disabled.payload.flags.codex_quota_only_ingest, false);
   assert.equal((await call(adminToken, "POST", { add_admin: "friend@stardust.ai" })).status, 403);
 
   // the owner manages the list; the owner row itself is untouchable, and domain is enforced
