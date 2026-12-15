@@ -75,7 +75,6 @@ from quota_reporters import (
     known_codex_refresh_handoff,
     post_auth_pool_quota,
     probe_claude,
-    probe_codex,
     read_claude_oauth_credentials,
     reporter_name,
     runtime_cli_path,
@@ -87,6 +86,7 @@ from quota_reporters import (
 )
 import token_usage_repair
 from codex_server_inspect import inspect_managed_server
+from codex_quota_read import CODEX_ACCESS_TOKEN_REJECTED, CODEX_USAGE_UNAVAILABLE, probe_codex_quota
 from token_usage_collector import collect_and_report_token_usage
 from token_usage_state import TokenUsageState
 
@@ -441,6 +441,12 @@ def source_needs_replacement(payload: dict, threshold_percent: float, weekly_thr
     if not payload:
         return False
     if is_hard_invalidated(payload):
+        return True
+    # A refused access token cannot serve this machine, but says nothing about the pooled refresh
+    # token. Borrow another account without publishing a hard-invalidated credential verdict.
+    if payload.get("status") == "error" and payload.get("error") == CODEX_ACCESS_TOKEN_REJECTED:
+        return True
+    if payload.get("status") == "error" and payload.get("error") == CODEX_USAGE_UNAVAILABLE:
         return True
     # The provider can separately refuse inference because a workspace credit bucket is empty even
     # while the measured 5h/week subscription windows remain healthy. That account is unavailable
@@ -1054,8 +1060,10 @@ def notify_probe_failures(
             or current - notified_at >= PROBE_FAILURE_REPEAT_SECONDS
         )
         if should_notify:
+            actionable = source_needs_replacement(heartbeat, 20.0, 5.0)
+            consequence = "该情况会触发换号，请查看日志确认结果。" if actionable else "额度守护无法判断额度、也不会自动换号。"
             message = (
-                f"{source} 额度探测已连续 {consecutive} 次失败，额度守护无法判断额度、也不会自动换号。\n"
+                f"{source} 额度探测已连续 {consecutive} 次失败，{consequence}\n"
                 f"原因：{heartbeat.get('error') or '未知错误'}"
             )
             show_desktop_notification("额度守护", message)
@@ -2845,52 +2853,16 @@ def without_sensitive_refresh_capture(payload: dict | None) -> dict | None:
     return sanitized
 
 
-def persist_refreshed_codex_auth(codex_auth_path: Path, payload: dict | None) -> dict:
-    refresh_capture = (payload or {}).get("refresh_capture") or {}
-    delta = refresh_capture.get("delta") or {}
-    refreshed_metadata = refresh_capture.get("refreshed_metadata") or {}
-    refreshed_auth_json = refresh_capture.get("refreshed_auth_json")
-    if not (delta.get("refreshed") and refreshed_auth_json and refreshed_metadata):
-        return {"written": False, "reason": "not_refreshed"}
-
-    current_account_id = (payload or {}).get("account_id")
-    refreshed_account_id = refreshed_metadata.get("account_id")
-    if current_account_id != refreshed_account_id:
-        return {"written": False, "reason": "account_changed"}
-
-    codex_auth_path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(
-        "w",
-        encoding="utf-8",
-        dir=str(codex_auth_path.parent),
-        prefix=f".{codex_auth_path.name}.",
-        delete=False,
-    ) as temp_file:
-        temp_file.write(refreshed_auth_json)
-        temp_file.flush()
-        os.fsync(temp_file.fileno())
-        temp_path = Path(temp_file.name)
-    temp_path.chmod(0o600)
-    os.replace(temp_path, codex_auth_path)
-    codex_auth_path.chmod(0o600)
-
-    for key in ("provider_account_id", "email", "name", "plan_name", "auth_last_refresh", "auth_path"):
-        if key in refreshed_metadata:
-            payload[key] = refreshed_metadata[key]
-    payload["local_auth_refresh"] = {
-        "written": True,
-        "auth_last_refresh": refreshed_metadata.get("auth_last_refresh"),
-        "digest": refreshed_metadata.get("digest"),
-    }
-    return payload["local_auth_refresh"]
-
-
 def current_codex_payload(codex_auth_path: Path) -> dict | None:
     if not codex_auth_path.exists():
         return None
-    payload = probe_codex(codex_auth_path, capture_refreshed_auth=True)
-    persist_refreshed_codex_auth(codex_auth_path, payload)
-    return without_sensitive_refresh_capture(payload)
+    payload = probe_codex_quota(codex_auth_path)
+    # A user or another Codex process can switch credentials during the network request. Never
+    # rotate the newly installed credential based on the previous credential's quota or 401.
+    current = auth_metadata(codex_auth_path)
+    if any(payload.get(key) != current.get(key) for key in ("provider_account_id", "access_token_fingerprint")):
+        return {**payload, "status": "error", "error": "codex auth changed during quota read", "windows": {"5h": None, "1week": None}}
+    return payload
 
 
 def run_guard(args: argparse.Namespace) -> dict:

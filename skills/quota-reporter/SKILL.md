@@ -27,6 +27,7 @@ This skill installs and runs the local Codex and Claude quota guard.
 - Installer: `scripts/install_quota_guard.py`
 - Claude statusline hook: `scripts/claude_statusline_probe.py`
 - Internal shared helper library: `scripts/quota_reporters.py`
+- Codex quota-only reader: `scripts/codex_quota_read.py`
 - Token usage collector: `scripts/token_usage_collector.py`
 - Private token usage checkpoints: `~/.agents/auth/token-usage.sqlite3` (`0600`)
 - Remote worker trigger/watch: `scripts/trigger_remote_probe.py`
@@ -166,6 +167,7 @@ The guard then:
 - updates Codex and Claude entries in `~/.agents/auth/known_auth.json`
 - reuploads current auths so a missing cloud entry can recover automatically
 - probes current live Codex and Claude auth and quota
+- reads Codex quota directly without an inference turn; a rejected access token asks the hub for a different account without declaring the pooled refresh token dead. Quota-only reports do not prove inference availability and the hub keeps that evidence separate (SYSTEM_DESIGN.md §3.3)
 - if Codex is below `20%` in `5H` or below `5%` in `1week`, calls `/api/auth/fetch-best` for a strictly better Codex auth; the `5H` rule applies only when the probe reports a `5H` window (Plus-tier accounts still have one; tiers without a 5-hour limit report none and rotate on `1week` alone)
 - resolves the Claude CLI binary from common non-interactive locations such as `~/.local/bin`, `/opt/homebrew/bin`, and `/usr/local/bin` before relying on `PATH`
 - may push stable local Claude quota snapshots back to the hub when available

@@ -64,6 +64,15 @@ export function refreshVerificationQuotaReport({ source, entry, quotaPayload, re
   };
 }
 
+export function verificationQuotaPayload(source, payload, quotaIngested) {
+  if (source === "codex" && payload?.usage_summary?.probe_kind === "quota_only" && !quotaIngested) {
+    // The refresh-generation witness may still be valid, but a disabled phase, kill switch or
+    // superseded token must not smuggle rejected quota through the verification write.
+    return { ...payload, windows: null, exhausted_until: null };
+  }
+  return payload;
+}
+
 export default async function handler(req, res) {
   if (req.method !== "POST") {
     res.statusCode = 405;
@@ -215,7 +224,7 @@ export default async function handler(req, res) {
       refreshVerificationQuotaReport({
         source,
         entry,
-        quotaPayload: body.quota_payload,
+        quotaPayload: verificationQuotaPayload(source, body.quota_payload, quotaIngested),
         reporterEmail: authContext.email,
         tokenRefresh: { status: "new_generation", source: "upload" },
       })

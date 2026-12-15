@@ -139,3 +139,13 @@ test("refreshVerificationQuotaReport keeps windows the ingest gate accepts", asy
     assert.deepEqual(report.windows, windows);
   });
 });
+
+test("new-generation verification cannot bypass a disabled quota-only ingest gate", async () => {
+  await withTempEnv(async () => {
+    const { refreshVerificationQuotaReport, verificationQuotaPayload } = await import(`../api/auth/upload.js?ts=${Date.now()}`);
+    const payload = { status: "ok", windows: { "5h": null, "1week": { remaining_percent: 98, reset_at: "2026-12-20T00:00:00Z" } }, usage_summary: { probe_kind: "quota_only", meter: { limit_id: "codex" } } };
+    const report = refreshVerificationQuotaReport({ source: "codex", entry, reporterEmail: "reporter@example.com", quotaPayload: verificationQuotaPayload("codex", payload, false) });
+    assert.deepEqual(report.windows, { "5h": null, "1week": null });
+    assert.equal(report.usage_summary.meter.limit_id, "codex");
+  });
+});

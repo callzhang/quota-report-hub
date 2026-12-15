@@ -798,6 +798,18 @@ class ReporterScriptsTest(unittest.TestCase):
         self.assertIs(seen.get("stdin"), subprocess.DEVNULL)
         self.assertEqual(seen.get("timeout"), quota_reporters.CODEX_EXEC_TIMEOUT_SECONDS)
 
+    def test_worker_records_inference_completion_independently_of_quota(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            auth_path = self._codex_probe_auth(temp_dir)
+            event = {"payload": {"rate_limits": {"limit_id": "codex", "primary": {"used_percent": 2, "window_minutes": 10080, "resets_in_seconds": 3600}}}}
+            with mock.patch("quota_reporters.latest_token_count_event", return_value=event):
+                with mock.patch("quota_reporters.subprocess.run", return_value=mock.Mock(returncode=1, stdout="", stderr="")):
+                    incomplete = probe_codex(auth_path, codex_bin=sys.executable)
+                with mock.patch("quota_reporters.subprocess.run", return_value=mock.Mock(returncode=0, stdout="", stderr="")):
+                    completed = probe_codex(auth_path, codex_bin=sys.executable)
+        self.assertFalse(incomplete["usage_summary"]["inference_succeeded"])
+        self.assertTrue(completed["usage_summary"]["inference_succeeded"])
+
     def test_probe_codex_reports_a_stalled_exec_as_an_error_reading(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             auth_path = self._codex_probe_auth(temp_dir)
@@ -3614,60 +3626,6 @@ Reading additional input from stdin...
             }
         )
         self.assertEqual(line, "codex uploaded; claude uploaded [local RT still live: token_cache_v2]")
-
-    def test_current_codex_payload_persists_same_account_refresh_and_strips_secret(self):
-        with tempfile.TemporaryDirectory() as temp_dir:
-            auth_path = Path(temp_dir) / "auth.json"
-            old_auth = {
-                "last_refresh": "2026-04-22T00:00:00Z",
-                "tokens": {
-                    "account_id": "acct-1",
-                    "access_token": "access-1",
-                    "refresh_token": "refresh-1",
-                    "id_token": self._jwt({"email": "a@example.com"}),
-                },
-            }
-            refreshed_auth = {
-                "last_refresh": "2026-04-22T01:00:00Z",
-                "tokens": {
-                    "account_id": "acct-1",
-                    "access_token": "access-2",
-                    "refresh_token": "refresh-2",
-                    "id_token": self._jwt({"email": "a@example.com"}),
-                },
-            }
-            auth_path.write_text(json.dumps(old_auth), encoding="utf-8")
-            probe_payload = {
-                "source": "codex",
-                "status": "ok",
-                "account_id": "a@example.com",
-                "auth_last_refresh": "2026-04-22T00:00:00Z",
-                "windows": {
-                    "5h": {"remaining_percent": 42, "reset_at": "2026-04-22T15:00:00Z"},
-                    "1week": {"remaining_percent": 80, "reset_at": "2026-04-28T15:00:00Z"},
-                },
-                "refresh_capture": {
-                    "delta": {"refreshed": True},
-                    "refreshed_metadata": {
-                        "account_id": "a@example.com",
-                        "auth_last_refresh": "2026-04-22T01:00:00Z",
-                        "digest": "digest-2",
-                        "email": "a@example.com",
-                    },
-                    "refreshed_auth_json": json.dumps(refreshed_auth),
-                },
-            }
-
-            with mock.patch.object(quota_guard, "probe_codex", return_value=probe_payload) as probe_codex:
-                payload = quota_guard.current_codex_payload(auth_path)
-
-            probe_codex.assert_called_once_with(auth_path, capture_refreshed_auth=True)
-            stored_auth = json.loads(auth_path.read_text(encoding="utf-8"))
-            self.assertEqual(stored_auth["last_refresh"], "2026-04-22T01:00:00Z")
-            self.assertEqual(stored_auth["tokens"]["refresh_token"], "refresh-2")
-            self.assertEqual(payload["auth_last_refresh"], "2026-04-22T01:00:00Z")
-            self.assertEqual(payload["local_auth_refresh"]["written"], True)
-            self.assertNotIn("refreshed_auth_json", payload["refresh_capture"])
 
     def test_codex_returns_from_a_healthy_shared_account_only_to_an_advertised_owner_account(self):
         with tempfile.TemporaryDirectory() as temp_dir:

@@ -2,7 +2,9 @@ import { writeFileSync, mkdtempSync, rmSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { hasFreshQuotaOnlyAvailability } from "../lib/quota-only-evidence.js";
 import {
   authPoolEntries,
   authPoolEntry,
@@ -389,6 +391,9 @@ function entryRecentlyUpdated(entry, now = new Date()) {
 // must be re-probed promptly to clear the stale error and publish fresh quota — the client often
 // cannot report quota right after a re-login (empty statusline snapshot / usage backoff).
 function probeSkipReason(entry, previousReport, now = new Date()) {
+  if (previousReport?.usage_summary?.probe_kind === "quota_only") {
+    return hasFreshQuotaOnlyAvailability(previousReport, entry, now) ? "fresh_client_quota_report" : null;
+  }
   if (shouldSkipFreshClientQuotaReport(entry, previousReport, now)) {
     return "fresh_client_quota_report";
   }
@@ -561,6 +566,11 @@ export async function processAuthPoolEntry(
   }
   report = withCentralRefreshEvidence(report, centralRefreshResult);
   report = withProbeRefreshEvidence(report);
+  if (entry.source === "codex" && report?.usage_summary?.inference_succeeded === true && authJsonText) {
+    // Bind the inference to the exact pooled blob tested, including a central refresh this cycle.
+    // The entry already stores this digest; no token or refresh token is exposed by the evidence.
+    report = { ...report, usage_summary: { ...report.usage_summary, inference_auth_digest: createHash("sha256").update(authJsonText).digest("hex") } };
+  }
   if (shouldDeleteUnusableAuthPoolEntry(entry, report, previousReport)) {
     await upsertAuthPoolQuotaImpl(withoutSensitiveRefreshCapture(report));
     const deleteResult = await deleteAuthPoolEntryImpl({ source: entry.source, accountId: entry.account_id });
