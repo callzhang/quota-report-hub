@@ -6,6 +6,8 @@
 - Codex quota reads no longer wait for a model inference that can time out during capacity errors.
   Hub selection keeps quota-only readings separate from a completed cloud inference, bound to the
   current pooled credential; activation is phased and has a live switch (SYSTEM_DESIGN.md §3.3).
+- A successful heartbeat whose quota payload the hub ignored is no longer displayed as “quota
+  reported” (SYSTEM_DESIGN.md §3.7).
 
 ## 2026-12-10
 

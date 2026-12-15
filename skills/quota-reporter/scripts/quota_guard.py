@@ -702,6 +702,16 @@ def report_current_quota_to_auth_pool(
             "heartbeat": heartbeat,
             "result": result,
         }
+    if result.get("ignored") is True:
+        # HTTP 200 acknowledges the heartbeat too. It does not prove that the hub accepted quota:
+        # phased rollouts, exclusions and superseded credentials can all decline the report.
+        return {
+            "ok": True,
+            "reported": False,
+            "reason": result.get("reason") or "quota_ignored",
+            "heartbeat": heartbeat,
+            "result": result,
+        }
     return {
         "ok": True,
         "reported": True,

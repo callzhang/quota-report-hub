@@ -337,6 +337,8 @@ Note what the heartbeat does **not** change: an ordinary probe failure still doe
 confirmed access-token 401 or provider refusal of ordinary Codex usage does trigger a local
 replacement (§3.3); the consecutive-failure toast says to check the result instead of falsely
 claiming that auto-switch is disabled. An unconfirmed rate limit is not itself exhaustion.
+The guard also checks the hub's `ignored` receipt before displaying “quota reported”: a successful
+heartbeat HTTP response does not mean the quota report passed its rollout or ingest gates.
 
 ---
 

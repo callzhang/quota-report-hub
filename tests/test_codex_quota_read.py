@@ -111,3 +111,13 @@ def test_rejected_access_token_notice_does_not_claim_auto_switch_is_disabled(tmp
             quota_guard.notify_probe_failures(report, now=1000 + i, state_path=tmp_path / "failure.json")
     assert notify.called
     assert "不会自动换号" not in notify.call_args.args[1]
+
+
+def test_hub_ignored_quota_is_not_reported_as_success():
+    config = {"auth_pool_url": "https://example.invalid", "auth_pool_user_token": "synthetic"}
+    payload = {"source": "codex", "account_id": "user@example.com", "status": "ok",
+               "windows": {"5h": None, "1week": {"remaining_percent": 98, "reset_at": "2030-01-01T00:00:00Z"}}}
+    with mock.patch.object(quota_guard, "post_auth_pool_quota", return_value={"ok": True, "ignored": True, "reason": "quota_unavailable"}):
+        result = quota_guard.report_current_quota_to_auth_pool(config, "codex", payload)
+    assert result["reported"] is False
+    assert result["reason"] == "quota_unavailable"
