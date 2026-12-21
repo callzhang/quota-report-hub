@@ -10,16 +10,14 @@ import {
   getFeatureFlag,
   releaseAuthPoolRefreshLease,
   fetchPolicyInputs,
-  poolScarcityState,
   recordAuthPoolFetch,
-  poolUserCosts,
+  poolFairShare,
   upsertAuthPoolEntry,
 } from "../../lib/db.js";
 import { refreshSerializedAuthPoolEntry } from "../../lib/auth-pool-refresh.js";
 import { readJsonBody } from "../../lib/http.js";
 import { stripRefreshToken } from "../../lib/fetch-best.js";
 import { NOTICE_REPEAT_SECONDS, PREMIUM_RATIO_WINDOW_DAYS, evaluateFetchPolicy } from "../../lib/premium-ratio.js";
-import { SCARCITY_BURN_WINDOW_DAYS, fairShareFromState } from "../../lib/pool-scarcity.js";
 import { decryptAuthJson } from "../../lib/auth-pool.js";
 import { accessTokenMsUntilExpiry, verifyAndRefreshAuthBlob } from "../../lib/token-refresh.js";
 import { hubRefreshDue } from "../../lib/refresh-timing.js";
@@ -185,27 +183,24 @@ export default async function handler(req, res) {
   // so a gate that only covered account switches would leave the subsidy that actually matters —
   // the hub keeping one account's access token alive indefinitely — untouched.
   const policyWindowStart = new Date(Date.now() - PREMIUM_RATIO_WINDOW_DAYS * 24 * 60 * 60 * 1000).toISOString();
-  // The fair-share cap is cut over the scarcity verdict's own burn window, so the supply ratio and
-  // the spend it divides describe the same days.
-  const fairShareWindowStart = new Date(Date.now() - SCARCITY_BURN_WINDOW_DAYS * 24 * 60 * 60 * 1000).toISOString();
   const requestClientVersion = body?.client_version ? String(body.client_version) : null;
   // A manual "refresh codex account" asks for this one fetch to skip the rationing wait. Codex only:
   // that is the account the desktop shortcut exists to unstick, and a flag any client can send
   // should not widen to a source the shortcut never touches.
   const forced = body?.command === "force" && source === "codex";
-  const [policyInputs, poolCosts, scarcityState, requireContribution, enforcePolicy] = await Promise.all([
+  // The fair-share cap is cut over the scarcity verdict's own burn window, so the supply ratio and
+  // the spend it divides describe the same days; poolFairShare reads that spend only while scarce.
+  const [policyInputs, fairShare, requireContribution, enforcePolicy] = await Promise.all([
     fetchPolicyInputs({ email: authContext.email, since: policyWindowStart }),
-    poolUserCosts({ source, since: fairShareWindowStart }),
-    poolScarcityState(source),
+    poolFairShare({ source }),
     getFeatureFlag("require_contribution", false),
     getFeatureFlag("premium_ratio_enforcement", true),
   ]);
-  const fairShare = fairShareFromState(scarcityState, poolCosts.map((row) => row.cost));
   const requesterEmail = normalizeEmail(authContext.email);
   const evaluatePolicy = ({ rationed }) => evaluateFetchPolicy({
     ...policyInputs,
     source,
-    fairShareSpendUsd: poolCosts.find((row) => row.email === requesterEmail)?.cost || 0,
+    fairShareSpendUsd: fairShare.costs.find((row) => row.email === requesterEmail)?.cost || 0,
     fairShareCapUsd: fairShare.capUsd,
     forced,
     requestClientVersion,

@@ -6,23 +6,20 @@ import {
   authUsersList,
   dbConfigured,
   listAdmins,
-  poolScarcityState,
-  poolUserCosts,
+  poolFairShare,
   setAuthUserDisabled,
 } from "../lib/db.js";
 import { readJsonBody } from "../lib/http.js";
 import { PREMIUM_RATIO_WINDOW_DAYS } from "../lib/premium-ratio.js";
-import { SCARCITY_BURN_WINDOW_DAYS, fairShareFromState } from "../lib/pool-scarcity.js";
+import { SCARCITY_BURN_WINDOW_DAYS } from "../lib/pool-scarcity.js";
 
 const POOL_SOURCES = ["codex", "claude"];
 
 // The fetch gate's own computation, per source, so the page cannot describe a different rule than
 // the one that rations: the same spend query, the same stored verdict, the same cap function.
 async function fairShareBySource() {
-  const since = new Date(Date.now() - SCARCITY_BURN_WINDOW_DAYS * 24 * 60 * 60 * 1000).toISOString();
   return Promise.all(POOL_SOURCES.map(async (source) => {
-    const [costs, state] = await Promise.all([poolUserCosts({ source, since }), poolScarcityState(source)]);
-    const { scarce, capUsd } = fairShareFromState(state, costs.map((row) => row.cost));
+    const { scarce, capUsd, costs } = await poolFairShare({ source });
     return {
       source,
       scarce,

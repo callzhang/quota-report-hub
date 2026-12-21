@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-21
+
+### Fixed
+- The hub read about 43M database rows a day, over twice what Turso's free plan allows, because the
+  per-user spend queries behind every fetch-best call scanned all of `token_usage_15m` instead of the
+  last few days. They now seek by index, and the all-users spend is read only while the pool is scarce
+  (SYSTEM_DESIGN.md §4.1, §9b).
+
 ## 2026-12-15
 
 ### Fixed

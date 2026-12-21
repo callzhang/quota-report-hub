@@ -354,6 +354,18 @@ statements; reusing a socket the database closed during that interval failed wit
 setup time but avoids replaying a statement whose write outcome is unknown. Transport failures
 still fail the caller; there is no automatic database retry.
 
+**Rows read is what Turso bills, and an unindexed query reads the whole table.** The free plan allows
+500M rows read a month; 2026-12 ran at about 43M a day. 90% of it was two queries on
+`token_usage_15m` that ran on every fetch-best call: `poolUserCosts` (every user's 3-day spend) and
+the two cost subselects of `fetchPolicyInputs` (one user's 7 days). Both answered for about a
+thousand rows and read the whole table (about 49K), because the primary key leads with the user and
+ends with `bucket_start`, and a database with no `ANALYZE` statistics (Turso's, like a fresh test
+database) took the primary key. So both name their index (`INDEXED BY`): `token_usage_15m_time_idx`
+for the cross-user range, `token_usage_15m_user_time_idx (hub_user_email, bucket_start)` for one
+user's window. `tests/token-usage-read-plan.test.mjs` runs `EXPLAIN QUERY PLAN` on the exported SQL
+and fails on a scan. Check usage in Turso's dashboard, Top Queries, ranked by rows read: a query
+averaging far more rows than it returns is the signature.
+
 **The migration runs once per version of itself, not once per instance.** `ensureSchema` sends one
 batch — create `schema_version` if missing, read its fingerprint — and returns when the stored value
 equals the SHA-256 of the migration functions' source. Otherwise it runs `migrateSchema` and records
@@ -1146,7 +1158,10 @@ user's **own uploads count**: their quota is part of the supply everyone else dr
 own upload stays exempt (below), so an over-cap owner keeps their own account and loses only the
 ability to borrow. The cap is computed on every fetch from one query, so the user's standing and the
 cap they are judged against can never come from different arithmetic; `api/users.js` runs the same
-functions per source for the Users page.
+functions per source for the Users page. Both go through `poolFairShare`, which reads the stored
+scarcity verdict first and scans spend **only while the pool is scarce**: a healthy pool has no cap
+(`fairShareFromState` returns null whatever anyone spent), so the scan had nothing to feed and was the
+largest reader in the database.
 
 The cap is not a wait. A refusal (`fair_share_cap`, notice title `取号已暂停`) opens no cooldown
 cycle and carries no `retry_after_seconds`: it lasts exactly as long as the user is over, and lifts by
@@ -1398,7 +1413,7 @@ Both sources are held to the same thresholds, judged per window the report carri
   `spendSince` as an argument (never a clock of its own) and joins one `bucket_start` range scan over
   `token_usage_15m`, the same shape `fetchPolicyInputs` already runs on every fetch-best call, grouped
   by user instead of filtered to one. `api/users.js` also returns, per source, the fair-share cap and
-  who is over it (`fair_share`), computed by the gate's own `poolUserCosts` + `fairShareFromState`
+  who is over it (`fair_share`), computed by the gate's own `poolFairShare`
   over the gate's 3-day window, so somebody who was sent a `fair_share_*` notice can see the number
   that produced it. The page only marks those users; it computes no rule of its own (§9b).
 - **`auth_pool_death_events`** — append-only credential deaths and revivals ([§12.1](#121-auth_pool_death_events-why-a-death-log-and-not-a-state-table)).
