@@ -1109,3 +1109,25 @@ test("a five-hour window measured within its own length still constrains", () =>
 
   assert.equal(candidate, null);
 });
+
+// The draw is random so borrowers do not stampede one account, but it has to stay proportional to
+// what is left: under a fourth root, a 5% account beat a 62% one for about one requester in three.
+test("pickBestAuthPoolCandidate rarely picks a nearly empty account over a well stocked one", () => {
+  const reports = [["full", 62], ["empty", 5]].map(([account_id, remaining_percent]) => ({
+    source: "codex",
+    account_id,
+    status: "ok",
+    error: null,
+    windows: { "1week": { remaining_percent } },
+    reported_at: "2026-04-22T08:00:00Z",
+  }));
+  const pool = [{ account_id: "full" }, { account_id: "empty" }];
+  const picks = Array.from({ length: 1000 }, (_, index) => pickBestAuthPoolCandidate(reports, pool, {
+    source: "codex",
+    selection_key: `requester-${index}`,
+    now: "2026-04-22T08:30:00Z",
+  }).entry.account_id);
+  const emptyShare = picks.filter((id) => id === "empty").length / picks.length;
+
+  assert.ok(emptyShare > 0 && emptyShare < 0.12, `picked the 5% account ${emptyShare * 100}% of the time`);
+});
