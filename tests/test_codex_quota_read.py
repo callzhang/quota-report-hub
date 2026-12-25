@@ -121,3 +121,18 @@ def test_hub_ignored_quota_is_not_reported_as_success():
         result = quota_guard.report_current_quota_to_auth_pool(config, "codex", payload)
     assert result["reported"] is False
     assert result["reason"] == "quota_unavailable"
+
+
+def test_blocked_account_says_why_until_when_and_why_no_switch():
+    limits = {
+        "allowed": False,
+        "primary_window": {"used_percent": 100, "limit_window_seconds": 18000, "reset_at": 4_000_000_000},
+        "secondary_window": {"used_percent": 39, "limit_window_seconds": 604800, "reset_at": 4_000_500_000},
+    }
+    payload = read_usage({**USAGE, "rate_limit": limits})
+    refused = {"reason": "fair_share_cap", "notices": [{"code": "fair_share_cap", "message": "超出公平额度说明"}]}
+    replacement = {"ok": True, "replaced": False, "reason": refused["reason"], "notice": quota_guard.refusal_notice(refused)}
+    line = quota_guard.format_source_summary("Codex", payload, {"ok": True, "reported": False}, replacement)
+    assert "5 小时额度已用完" in line and "恢复" in line
+    assert "没换号：超出公平额度说明" in line
+    assert "n/a" not in line and "ordinary usage" not in line

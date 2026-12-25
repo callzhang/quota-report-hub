@@ -341,6 +341,11 @@ claiming that auto-switch is disabled. An unconfirmed rate limit is not itself e
 The guard also checks the hub's `ignored` receipt before displaying “quota reported”: a successful
 heartbeat HTTP response does not mean the quota report passed its rollout or ingest gates.
 
+The summary line says why, not the internal state. A refused Codex account prints which window is
+spent and when it resets (from the usage reply's `blocked_window_seconds`/`blocked_until`), and a
+refused switch prints the message of the hub notice whose code equals the refusal reason (§9b) —
+every time, not on the notice's repeat cadence, because the person reading it just asked.
+
 ---
 
 ## 4. Data model

@@ -20,6 +20,7 @@ import time
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
+from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
@@ -2348,6 +2349,7 @@ def maybe_replace_codex_auth(
             "ok": True,
             "replaced": False,
             "reason": result.get("reason") or "no_better_auth_available",
+            "notice": refusal_notice(result),
             "triggered_by": ["codex"],
         }
 
@@ -2516,7 +2518,7 @@ def maybe_replace_claude_auth(
     enforce_hub_upgrade_demand(result)
     replacement = result.get("replacement")
     if replacement is None:
-        return {"ok": True, "replaced": False, "reason": result.get("reason") or "no_better_auth_available", "triggered_by": ["claude"]}
+        return {"ok": True, "replaced": False, "reason": result.get("reason") or "no_better_auth_available", "notice": refusal_notice(result), "triggered_by": ["claude"]}
 
     # refresh_current means this account is healthy and only needs a fresh access token for the
     # SAME account. If the hub couldn't refresh it and fell through to a DIFFERENT account, do NOT
@@ -2642,12 +2644,38 @@ def format_replacement(result: dict | None) -> str:
     reason = result.get("reason")
     if result.get("ok") is False:
         return f"replacement failed ({reason or 'error'})"
+    if result.get("notice"):
+        return f"没换号：{result['notice']}"
     return f"replacement {reason}" if reason else "replacement skipped"
+
+
+def refusal_notice(result: dict) -> str | None:
+    """The hub's own explanation of a refused fetch: the notice carrying the refusal's code."""
+    for notice in result.get("notices") or []:
+        if notice.get("code") == result.get("reason"):
+            return notice.get("message")
+    return None
+
+
+def format_usage_block(payload: dict) -> str:
+    until = payload.get("blocked_until")
+    if not until:
+        return "OpenAI 暂停了这个账号的用量（未给出原因）"
+    window = {18000: "5 小时", 604800: "周"}.get(payload.get("blocked_window_seconds"), "")
+    return f"{window}额度已用完，{datetime.fromtimestamp(until):%m-%d %H:%M} 恢复"
 
 
 def format_source_summary(source_label: str, payload: dict | None, quota_report: dict | None, replacement: dict | None) -> str:
     status = (payload or {}).get("status") or "unknown"
     account = (payload or {}).get("account_id") or (payload or {}).get("email") or "unknown"
+    # A blocked account has no windows to print and nothing to report: "error | n/a | n/a |
+    # quota not reported" says none of what the person needs, which is why and until when.
+    if (payload or {}).get("error") == CODEX_USAGE_UNAVAILABLE:
+        return " | ".join([
+            f"{source_label}: 暂不可用 {account}",
+            format_usage_block(payload),
+            format_replacement(replacement),
+        ])
     parts = [
         f"{source_label}: {status} {account}",
         f"5H {format_quota_window(payload, '5h')}",

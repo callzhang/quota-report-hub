@@ -69,7 +69,19 @@ def probe_codex_quota(auth_path: Path) -> dict:
     if not isinstance(limits, dict):
         return {**base, "status": "error", "error": "codex returned no rate limits"}
     if limits.get("allowed") is False:
-        return {**base, "status": "error", "error": CODEX_USAGE_UNAVAILABLE}
+        # Which window shut the account, so the person can be told why and until when. With several
+        # exhausted, the account is back only once the last of them resets.
+        spent = [
+            window for window in (limits.get("primary_window"), limits.get("secondary_window"))
+            if isinstance(window, dict) and window.get("used_percent") == 100
+            and isinstance(window.get("reset_at"), (int, float))
+        ]
+        blocked = max(spent, key=lambda window: window["reset_at"], default=None)
+        return {
+            **base, "status": "error", "error": CODEX_USAGE_UNAVAILABLE,
+            "blocked_window_seconds": blocked.get("limit_window_seconds") if blocked else None,
+            "blocked_until": blocked["reset_at"] if blocked else None,
+        }
     windows = empty_windows()
     for slot in ("primary_window", "secondary_window"):
         window = limits.get(slot)
