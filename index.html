@@ -842,9 +842,7 @@
         const label = inferredReady ? "likely reset" : `${remaining.toFixed(1)}%`;
         const resetLabel = inferredReady
           ? "likely reset after last known window"
-          : historical
-            ? "stale data from before invalidation"
-            : formatResetCountdown(window.reset_at);
+          : formatResetCountdown(window.reset_at);
         return `
           <div class="progress ${historical ? "inferred" : ""}">
             <div class="progress-row">

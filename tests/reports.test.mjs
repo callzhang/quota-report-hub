@@ -1835,3 +1835,30 @@ test("an upload that replaces the rejected refresh token ends that token's verdi
   const merged = mergeLatestReport(sanitizeReport(CENTRAL_REJECTION), newGeneration);
   assert.equal(refreshValidityFromReport(merged), "unverified", "lifted, but not claimed as confirmed: nobody refreshed it");
 });
+
+// Claude stopped returning a 5h window for one account; a 19-day-old one kept being carried, and
+// flagged the freshly reported weekly figure as stale with it.
+test("mergeLatestReport does not call a row stale over a carried window that has outlived itself", () => {
+  const report = (reportedAt, windows) =>
+    sanitizeReport({
+      source: "claude",
+      hostname: "gpu4",
+      reporter_name: "derek@gpu4",
+      reported_at: reportedAt,
+      account_id: "claude-a@example.com",
+      status: "ok",
+      report_origin: "client",
+      windows,
+    });
+  const weekly = { used_percent: 8, remaining_percent: 92, reset_at: "2026-12-29T12:00:00Z" };
+  const previous = report("2026-12-06T01:19:01Z", {
+    "5h": { used_percent: 1, remaining_percent: 99, reset_at: "2026-12-06T06:00:00Z" },
+    "1week": weekly,
+  });
+
+  const withinWindow = mergeLatestReport(previous, report("2026-12-06T02:00:00Z", { "1week": weekly }));
+  assert.equal(withinWindow.windows_stale, true);
+
+  const outlived = mergeLatestReport(withinWindow, report("2026-12-25T05:45:04Z", { "1week": weekly }));
+  assert.equal(outlived.windows_stale, false);
+});

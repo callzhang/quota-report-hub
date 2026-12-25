@@ -694,6 +694,9 @@ one that carries the sharp rules:
 - A hard invalidation or an ineligible plan keeps the previous windows as *stale* evidence
   (`windows_stale`) instead of blanking the account, so the dashboard can still show what was last
   true.
+- A window carried over because a newer report omitted it marks the row `windows_stale` only while
+  its own `captured_at` is within the window's length. An expired one is not displayed, so it must
+  not label the freshly reported windows stale.
 - Otherwise the newer report wins per window, and each window keeps its own `captured_at`, which is
   never overwritten by a newer row-level `reported_at`
   ([§6.4](#64-availability-read-model-and-lazy-history)).
